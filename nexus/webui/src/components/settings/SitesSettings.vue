@@ -1070,12 +1070,14 @@ const handleDelete = (site: SiteConfig) => {
 
 .role-tag {
   display: inline-block;
-  padding: 2px 5px;
+  padding: 2px 4px;
   border: 1px solid var(--star-border);
   border-radius: 5px;
   color: var(--star-muted);
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
 @media (max-width: 600px) {
