@@ -22,6 +22,7 @@ import (
 	"github.com/pt-nexus/server/internal/service"
 	migrationflow "github.com/pt-nexus/server/internal/service/migrationflow"
 	"github.com/pt-nexus/server/internal/service/torrentdata"
+	"github.com/pt-nexus/server/internal/service/uploadlimiter"
 )
 
 // App 封装 Gin 引擎实例，供主程序启动 HTTP 服务。
@@ -250,6 +251,7 @@ func NewApp() (*App, error) {
 	automationService.Start()
 	tjuptAutomation.Start(context.Background())
 	tjuptFeed.Start(context.Background())
+	go uploadlimiter.Run(context.Background(), cfgManager.Get, siteRepo)
 	return &App{Engine: engine, trackerWorker: trackerService}, nil
 }
 

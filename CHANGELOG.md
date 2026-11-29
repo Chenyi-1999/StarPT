@@ -1252,3 +1252,10 @@
 - 隔离浏览器 1440px 和 390px 复测全部三个筛选、补填 Passkey 后切换分组、取消编辑、标签单行和溢出。未在生产环境登录或修改站点凭据。
 - 152 http://152.136.236.238:18120/settings/cookie 已上线 v1.2.5，源站核对 57 条路由与资源，公网核对 46 条响应和匿名 401。保留旧镜像及 Compose 回退副本，配置、数据和插件相符，转发服务未重启。
 - 更新 docs/DEPLOYMENT.json。GitHub 与 Gitee 同一源码与发行标签已同步。GitHub 完整镜像与 Gitee 独立镜像分卷均通过校验，合并 SHA-256 为 736e536efec8ee526cbe7f46be086dca1adcfc0e14b2df5dacff5bab4b3e6758。152 到 GitHub 默认节点上传吞吐过低，切换到通过 HTTPS 证书核验的 GitHub 节点后完成。两边镜像均由 152 上传。未操作 OVH 或 81。记录时本回执单独提交和推送待执行。
+
+
+## PTM-20261129-STARPT-126-RATIO-LIMITER — 2026-11-29T19:26:39+08:00 — Codex root / limiter_client_impl / limiter_review，接通单种出种限速后端
+
+- 变更 bootstrap、SiteRepository、uploadlimiter、downloaderclient、版本和 Compose。服务按已保存的出种后检测间隔运行，仅扫描已启用且显式开启出种限速的下载器。读取站点阈值及出种上限，单种下载完成且分享率达到阈值时降低上传上限。多站点、未知归属、缺字段、不完整或现有限速更低时跳过。写入前复查下载器设置，qB 另核对完整实际 Tracker 列表。
+- qBittorrent 与现有 Transmission RPC 路径复用认证与请求逻辑。保留旧领单代理的接口范围。用户切换开关即停止后续写入，已经下发的上传上限留在下载器。默认检测间隔 30 分钟，沿用现有设置范围。
+- 本机 git diff --check 和 152 定向测试首轮通过。独立审查发现 qB 需要完整 Tracker 核验，已补实现与回归场景。最终确定提交的 152 全量 Go 测试、Docker 隔离验收、双仓发布和 OVH 部署结果另记。未访问 81。

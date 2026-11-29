@@ -527,11 +527,15 @@ func newQBClientWithTransport(d Downloader, transport http.RoundTripper) (*qbCli
 }
 
 func (c *qbClient) Login() error {
+	return c.login(context.Background())
+}
+
+func (c *qbClient) login(ctx context.Context) error {
 	if c.isLoggedIn {
 		return nil
 	}
 	if c.apiKey != "" {
-		if _, err := c.Get("app/version", nil); err != nil {
+		if _, err := c.get(ctx, "app/version", nil); err != nil {
 			return errors.New("qB API Token认证失败，未回退密码")
 		}
 		c.isLoggedIn = true
@@ -540,7 +544,7 @@ func (c *qbClient) Login() error {
 	form := url.Values{}
 	form.Set("username", c.username)
 	form.Set("password", c.password)
-	req, err := http.NewRequest(http.MethodPost, c.host+"/api/v2/auth/login", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.host+"/api/v2/auth/login", strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -564,7 +568,7 @@ func (c *qbClient) Login() error {
 		return nil
 	}
 	// 兜底：部分网关会返回非标准登录响应，但会话实际上已建立。
-	if _, err := c.Get("app/version", nil); err == nil {
+	if _, err := c.get(ctx, "app/version", nil); err == nil {
 		c.isLoggedIn = true
 		return nil
 	}
@@ -616,7 +620,11 @@ func qbIsSessionCookie(cookie *http.Cookie) bool {
 }
 
 func (c *qbClient) PostForm(endpoint string, values url.Values) ([]byte, error) {
-	req, err := http.NewRequest(http.MethodPost, c.host+"/api/v2/"+endpoint, strings.NewReader(values.Encode()))
+	return c.postForm(context.Background(), endpoint, values)
+}
+
+func (c *qbClient) postForm(ctx context.Context, endpoint string, values url.Values) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.host+"/api/v2/"+endpoint, strings.NewReader(values.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -664,11 +672,15 @@ func (c *qbClient) PostMultipart(endpoint string, body io.Reader, contentType st
 }
 
 func (c *qbClient) Get(endpoint string, params url.Values) ([]byte, error) {
+	return c.get(context.Background(), endpoint, params)
+}
+
+func (c *qbClient) get(ctx context.Context, endpoint string, params url.Values) ([]byte, error) {
 	fullURL := c.host + "/api/v2/" + endpoint
 	if params != nil {
 		fullURL += "?" + params.Encode()
 	}
-	req, err := http.NewRequest(http.MethodGet, fullURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -717,6 +729,10 @@ func (c *transmissionClient) rpcURL() string {
 }
 
 func (c *transmissionClient) Call(method string, args map[string]any) (map[string]any, error) {
+	return c.call(context.Background(), method, args, nil)
+}
+
+func (c *transmissionClient) call(ctx context.Context, method string, args map[string]any, effectGuard func() error) (map[string]any, error) {
 	payload := map[string]any{"method": method, "arguments": args}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -724,7 +740,7 @@ func (c *transmissionClient) Call(method string, args map[string]any) (map[strin
 	}
 
 	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, c.rpcURL(), bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.rpcURL(), bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -734,6 +750,11 @@ func (c *transmissionClient) Call(method string, args map[string]any) (map[strin
 		}
 		if c.username != "" {
 			req.SetBasicAuth(c.username, c.password)
+		}
+		if effectGuard != nil {
+			if err := effectGuard(); err != nil {
+				return nil, err
+			}
 		}
 
 		resp, err := c.client.Do(req)
