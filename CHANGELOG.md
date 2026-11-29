@@ -1225,3 +1225,11 @@
 - 续传 152 原验收镜像的第 2 至 10 卷，保留原有第一卷。10 卷重组的完整镜像共 371012848 字节，SHA-256 为 4eb4c8500b482fc1597a9328df8e08ec149ebfb1d1f24c77e298eaab38043661。从 Gitee 逐项下载并核对 10 个分卷和两份分卷说明附件的 SHA-256，全部一致。
 - Gitee 发行页提供完整分卷、Linux / PowerShell 合并说明、校验和 Compose。回执追加到 docs/DEPLOYMENT.json。保留 v1.2.4 源码标签与 GitHub 原附件。
 - 使用现有 152 归档，没有构建新镜像或切换部署。未更新 OVH，未操作 81。本次提交仅记录分发验收。
+
+
+## PTM-20261129-SITE-CONFIG-STATUS — 2026-11-29T18:06:20+08:00 — Codex root / site_readiness_contract / site_filter_qa，按凭据筛选站点并标注配置状态
+
+- nexus/webui/src/components/settings/SitesSettings.vue 改为「已配置」「待配置」「全部」。配置完成不依赖转种支持位。待配置只显示有未隐藏种子记录或已有部分凭据的站点，全部显示站点目录。Cookie 足够的站点无需预填自动获取的 Passkey，保留需要手动 Passkey 的站点和肉丝的已有凭据要求。
+- 昵称下显示轻量配置标签，待配行采用低饱和提示色，源站和目标站标签统一中性。搜索、保存和筛选后不产生越界页。仅使用现有配置标记和接口，不对外探测站点。
+- 本地 Vue 类型检查、定向 ESLint、10 项 Node 测试及 Vite 生产构建通过，保留既有大分块提示。1440px 与 390px 的隔离浏览器夹具验证三个筛选、自动和手动凭据的状态、肉丝只用 Passkey 以及颜色和窄屏无整体横向溢出，无页面异常。截图与报告在 D:/A_GPT/GPT-BackUp/StarPT/2026-11/staging/site-config-status-261129。
+- 更新 nexus/VERSION、nexus/server/internal/bootstrap/fork_update.go、nexus/Dockerfile.ptmove、两个 Compose、docs/RELEASE-v1.2.5.md 及前端构建产物。记录时源码提交、152 隔离验收、部署、双仓推送和镜像分发待执行。未操作 OVH 或 81，未手工下载、发种或访问真实站点。

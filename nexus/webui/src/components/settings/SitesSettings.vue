@@ -68,15 +68,16 @@
         aria-label="站点显示范围"
         @change="handleFilterChange"
       >
-        <el-radio-button label="existing_supported">已有支持站点</el-radio-button>
-        <el-radio-button label="supported">所有支持站点</el-radio-button>
-        <el-radio-button label="all">所有站点</el-radio-button>
+        <el-radio-button value="configured">已配置</el-radio-button>
+        <el-radio-button value="pending">待配置</el-radio-button>
+        <el-radio-button value="all">全部</el-radio-button>
       </el-radio-group>
     </div>
 
     <div class="settings-view" v-loading="isSitesLoading">
       <el-table
         :data="paginatedSites"
+        :empty-text="emptySitesText"
         class="settings-table glass-table"
         :row-class-name="getRowClassName"
         @sort-change="handleSortChange"
@@ -88,7 +89,20 @@
           width="100"
           sortable="custom"
           :sort-orders="['ascending', 'descending']"
-        />
+        >
+          <template #default="{ row }">
+            <div class="site-identity">
+              <span class="site-identity-name" :title="row.nickname">{{ row.nickname }}</span>
+              <span
+                v-if="isSiteConfigComplete(row)"
+                class="site-config-state site-config-state--ready"
+              >
+                已配置
+              </span>
+              <span v-else class="site-config-state site-config-state--pending">待配置</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column
           prop="support_role"
           label="支持"
@@ -98,13 +112,13 @@
           :sort-orders="['ascending', 'descending']"
         >
           <template #default="scope">
-            <span v-if="getSiteRole(scope.row) === 'both'" class="role-tag role-both">
+            <span v-if="getSiteRole(scope.row) === 'both'" class="role-tag">
               源站/目标站
             </span>
-            <span v-else-if="getSiteRole(scope.row) === 'source'" class="role-tag role-source">
+            <span v-else-if="getSiteRole(scope.row) === 'source'" class="role-tag">
               源站
             </span>
-            <span v-else-if="getSiteRole(scope.row) === 'target'" class="role-tag role-target">
+            <span v-else-if="getSiteRole(scope.row) === 'target'" class="role-tag">
               目标站
             </span>
           </template>
@@ -203,9 +217,9 @@
           :sort-orders="['ascending', 'descending']"
         >
           <template #default="scope">
-            <el-tag v-if="scope.row.site === 'rousi'" type="info"> 无需配置 </el-tag>
-            <el-tag v-else :type="scope.row.has_cookie ? 'success' : 'danger'">
-              {{ scope.row.has_cookie ? '已配置' : '未配置' }}
+            <el-tag v-if="!needsCookie(scope.row)" type="info">无需配置</el-tag>
+            <el-tag v-else :type="hasCredential(scope.row.has_cookie) ? 'success' : 'warning'">
+              {{ hasCredential(scope.row.has_cookie) ? '已配置' : '待配置' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -219,12 +233,12 @@
         >
           <template #default="scope">
             <el-tag
-              v-if="['hddolby', 'm-team', 'hdtime', 'rousi'].includes(scope.row.site)"
-              :type="scope.row.has_passkey ? 'success' : 'danger'"
+              v-if="needsManualPasskey(scope.row)"
+              :type="hasCredential(scope.row.has_passkey) ? 'success' : 'warning'"
             >
-              {{ scope.row.has_passkey ? '已配置' : '未配置' }}
+              {{ hasCredential(scope.row.has_passkey) ? '已配置' : '待配置' }}
             </el-tag>
-            <el-tag v-else type="success"> 自动获取 </el-tag>
+            <el-tag v-else type="info">自动获取</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="180" align="center" fixed="right">
@@ -389,8 +403,8 @@ type SiteConfig = {
   speed_limit?: number | null
   ratio_threshold?: number | null
   seed_speed_limit?: number | null
-  has_cookie?: boolean
-  has_passkey?: boolean
+  has_cookie?: CredentialFlag
+  has_passkey?: CredentialFlag
   [key: string]: unknown
 }
 
@@ -408,6 +422,8 @@ type CookieCloudForm = {
 }
 
 type SortOrder = 'ascending' | 'descending' | null
+type CredentialFlag = boolean | 0 | 1
+type SiteFilter = 'configured' | 'pending' | 'all'
 
 type SortState = {
   prop: string
@@ -445,7 +461,14 @@ const isSitesLoading = ref(false)
 const isCookieActionLoading = ref(false) // [新增] 用于新的"同步Cookie"按钮的加载状态
 const cookieCloudForm = ref<CookieCloudForm>({ url: '', key: '', e2e_password: '' })
 const searchQuery = ref('')
-const siteFilter = ref('existing_supported')
+const siteFilter = ref<SiteFilter>('configured')
+
+const emptySitesText = computed(() => {
+  if (searchQuery.value.trim()) return '未找到匹配站点'
+  if (siteFilter.value === 'configured') return '暂无已配置站点'
+  if (siteFilter.value === 'pending') return '暂无待配置站点'
+  return '暂无站点'
+})
 
 // --- 排序状态 ---
 const sortState = ref<SortState>({
@@ -510,19 +533,14 @@ const getSiteRole = (site: SiteConfig): 'none' | 'both' | 'source' | 'target' =>
   return 'none'
 }
 
-const isSiteConfigComplete = (site: SiteConfig) => {
-  const hasCookie = Boolean(site?.has_cookie)
-  const hasPasskey = Boolean(site?.has_passkey)
-  // 与 Passkey 列展示规则保持一致：大多数站点自动获取，仅少数站点需要手动配置
-  const needsPasskey = ['hddolby', 'm-team', 'hdtime', 'rousi'].includes(site?.site)
-  // 肉丝站点不需要cookie，其他站点需要cookie
-  const needsCookie = site?.site !== 'rousi'
-  return (!needsCookie || hasCookie) && (!needsPasskey || hasPasskey)
-}
+const manualPasskeySites = new Set(['hddolby', 'm-team', 'hdtime', 'rousi'])
+const hasCredential = (value?: CredentialFlag) => value === true || value === 1
+const needsCookie = (site: SiteConfig) => site.site !== 'rousi'
+const needsManualPasskey = (site: SiteConfig) => manualPasskeySites.has(site.site)
 
-const shouldHighlightIncompleteConfig = computed(() =>
-  ['existing_supported', 'supported'].includes(siteFilter.value),
-)
+const isSiteConfigComplete = (site: SiteConfig) =>
+  (!needsCookie(site) || hasCredential(site.has_cookie)) &&
+  (!needsManualPasskey(site) || hasCredential(site.has_passkey))
 
 const normalizeString = (value: unknown) =>
   String(value ?? '')
@@ -560,14 +578,13 @@ const getSupportRank = (site: SiteConfig) => {
 }
 
 const getCookieSortKey = (site: SiteConfig) => {
-  if (site?.site === 'rousi') return 2 // 无需配置，放在已配置之后
-  return site?.has_cookie ? 1 : 0
+  if (!needsCookie(site)) return 2
+  return hasCredential(site.has_cookie) ? 1 : 0
 }
 
 const getPasskeySortKey = (site: SiteConfig) => {
-  const needsPasskey = ['hddolby', 'm-team', 'hdtime', 'rousi'].includes(site?.site)
-  if (!needsPasskey) return 2 // 自动获取，放在已配置之后
-  return site?.has_passkey ? 1 : 0
+  if (!needsManualPasskey(site)) return 2
+  return hasCredential(site.has_passkey) ? 1 : 0
 }
 
 const compareByProp = (a: SiteConfig, b: SiteConfig, prop: string) => {
@@ -606,17 +623,14 @@ const applySortOrder = (compareResult: number, order: SortOrder) => {
 const filteredSites = computed(() => {
   let sites = sitesList.value || []
 
-  if (siteFilter.value === 'existing_supported') {
-    sites = sites.filter((site) => {
-      const status = getSiteStatus(site)
-      const isSupported = Boolean(status?.is_source || status?.is_target)
-      return isSupported && existingSitesSet.value.has(site.site)
-    })
-  } else if (siteFilter.value === 'supported') {
-    sites = sites.filter((site) => {
-      const status = getSiteStatus(site)
-      return Boolean(status?.is_source || status?.is_target)
-    })
+  if (siteFilter.value === 'configured') {
+    sites = sites.filter(isSiteConfigComplete)
+  } else if (siteFilter.value === 'pending') {
+    sites = sites.filter(
+      (site) =>
+        !isSiteConfigComplete(site) &&
+        (existingSitesSet.value.has(site.site) || hasCredential(site.has_passkey)),
+    )
   }
 
   const term = searchQuery.value.trim().toLowerCase()
@@ -637,12 +651,6 @@ const sortedSites = computed(() => {
   const sites = (filteredSites.value || []).slice()
 
   return sites.sort((a, b) => {
-    if (shouldHighlightIncompleteConfig.value) {
-      const aIncomplete = isSiteConfigComplete(a) ? 0 : 1
-      const bIncomplete = isSiteConfigComplete(b) ? 0 : 1
-      if (aIncomplete !== bIncomplete) return bIncomplete - aIncomplete
-    }
-
     const { prop, order } = sortState.value || {}
     const hasUserSort = Boolean(prop && order)
 
@@ -673,6 +681,8 @@ watch(
   () => sortedSites.value.length,
   (total) => {
     pagination.value.total = total
+    const lastPage = Math.max(1, Math.ceil(total / pagination.value.pageSize))
+    if (pagination.value.currentPage > lastPage) pagination.value.currentPage = lastPage
   },
   { immediate: true },
 )
@@ -710,7 +720,6 @@ const fetchCookieCloudSettings = async () => {
   }
 }
 
-// fetchSites 方法以接受筛选参数
 const fetchSites = async () => {
   isSitesLoading.value = true
   try {
@@ -736,13 +745,11 @@ const fetchSites = async () => {
   }
 }
 
-// 当后端筛选器改变时，重置分页并重新获取数据
 const handleFilterChange = () => {
   pagination.value.currentPage = 1
 }
 
 const getRowClassName = ({ row }: { row: SiteConfig }) => {
-  if (!shouldHighlightIncompleteConfig.value) return ''
   return isSiteConfigComplete(row) ? '' : 'row-config-incomplete'
 }
 
@@ -1022,11 +1029,43 @@ const handleDelete = (site: SiteConfig) => {
 }
 
 .settings-table :deep(tr.row-config-incomplete > td.el-table__cell) {
-  background-color: var(--star-danger-soft);
+  background-color: color-mix(in srgb, var(--star-warning) 7%, var(--el-table-tr-bg-color));
 }
 
 .settings-table :deep(tr.row-config-incomplete:hover > td.el-table__cell) {
-  background-color: color-mix(in srgb, var(--star-danger) 17%, var(--star-surface));
+  background-color: color-mix(in srgb, var(--star-warning) 11%, var(--el-table-tr-bg-color));
+}
+
+.site-identity {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 2px;
+}
+
+.site-identity-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.site-config-state {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.site-config-state--ready {
+  background-color: var(--star-success-soft);
+  color: var(--star-success);
+}
+
+.site-config-state--pending {
+  background-color: var(--star-warning-soft);
+  color: var(--star-warning);
 }
 
 .role-tag {
@@ -1034,23 +1073,9 @@ const handleDelete = (site: SiteConfig) => {
   padding: 2px 5px;
   border: 1px solid var(--star-border);
   border-radius: 5px;
+  color: var(--star-muted);
   font-size: 0.6875rem;
   font-weight: 600;
-}
-
-.role-source {
-  background-color: var(--star-accent-soft);
-  color: var(--star-accent);
-}
-
-.role-target {
-  background-color: var(--star-success-soft);
-  color: var(--star-success);
-}
-
-.role-both {
-  background-color: var(--star-warning-soft);
-  color: var(--star-warning);
 }
 
 @media (max-width: 600px) {
