@@ -1053,7 +1053,7 @@ const handleDelete = (site: SiteConfig) => {
 .site-config-state {
   padding: 1px 5px;
   border-radius: 4px;
-  font-size: 0.6875rem;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
 }
@@ -1074,7 +1074,7 @@ const handleDelete = (site: SiteConfig) => {
   border: 1px solid var(--star-border);
   border-radius: 5px;
   color: var(--star-muted);
-  font-size: 0.6875rem;
+  font-size: 12px;
   font-weight: 600;
 }
 

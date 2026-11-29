@@ -1233,3 +1233,9 @@
 - 昵称下显示轻量配置标签，待配行采用低饱和提示色，源站和目标站标签统一中性。搜索、保存和筛选后不产生越界页。仅使用现有配置标记和接口，不对外探测站点。
 - 本地 Vue 类型检查、定向 ESLint、10 项 Node 测试及 Vite 生产构建通过，保留既有大分块提示。1440px 与 390px 的隔离浏览器夹具验证三个筛选、自动和手动凭据的状态、肉丝只用 Passkey 以及颜色和窄屏无整体横向溢出，无页面异常。截图与报告在 D:/A_GPT/GPT-BackUp/StarPT/2026-11/staging/site-config-status-261129。
 - 更新 nexus/VERSION、nexus/server/internal/bootstrap/fork_update.go、nexus/Dockerfile.ptmove、两个 Compose、docs/RELEASE-v1.2.5.md 及前端构建产物。记录时源码提交、152 隔离验收、部署、双仓推送和镜像分发待执行。未操作 OVH 或 81，未手工下载、发种或访问真实站点。
+
+
+## PTM-20261129-SITE-CONFIG-LABEL-SIZE — 2026-11-29T18:07:46+08:00 — Codex root / site_filter_qa，改善状态标签小字号
+
+- 隔离桌面和手机截图发现新增配置标签在主题根字号下约 10.3px。SitesSettings.vue 将配置和支持角色标签统一调至 12px，Vite 生产构建已复测通过。前端产物同步更新。
+- 本地提交后使用此修订构建发布镜像。记录时最终浏览器复测、152 构建部署、两仓推送和分发待执行。未操作 OVH 或 81。
