@@ -103,14 +103,25 @@ THE SOFTWARE.
           </section>
         </details>
 
+        <p :id="`${layoutId}-priority-help`" class="layout-help">
+          优先级 1 排在最前。修改序号后，按回车或离开输入框即可重排。
+        </p>
         <ol class="panel-order" :aria-label="`${title}模块顺序`">
-          <li
-            v-for="(panel, index) in draftOrder"
-            :key="panel"
-            class="panel-order__row"
-            :class="{ 'panel-order__row--plugin': pluginCards && cardById.has(panel) }"
-          >
-            <span class="panel-order__rank" aria-hidden="true">{{ index + 1 }}</span>
+          <li v-for="(panel, index) in draftOrder" :key="panel" class="panel-order__row">
+            <input
+              class="panel-order__rank"
+              type="text"
+              inputmode="numeric"
+              enterkeyhint="done"
+              :value="index + 1"
+              :disabled="saving"
+              :aria-label="`${panelLabel(panel)}的优先级`"
+              :aria-describedby="`${layoutId}-priority-help`"
+              @focus="($event.target as HTMLInputElement).select()"
+              @blur="commitPanelRank(panel, $event)"
+              @keydown.enter.prevent="commitPanelRank(panel, $event)"
+              @keydown.esc.prevent.stop="restorePanelRank(panel, $event)"
+            />
             <div class="panel-order__heading">
               <label class="panel-order__toggle" :class="{ 'layout-visibility': pluginCards }">
                 <input
@@ -140,21 +151,6 @@ THE SOFTWARE.
               </button>
             </div>
             <span v-if="draftHidden.includes(panel)" class="panel-order__priority">已隐藏</span>
-            <span v-else-if="panel === firstVisible" class="panel-order__priority">最高优先级</span>
-            <div class="panel-order__actions" :aria-label="`${panelLabel(panel)}排序`">
-              <el-button
-                :icon="ArrowUp"
-                :aria-label="`上移${panelLabel(panel)}`"
-                :disabled="saving || index === 0"
-                @click="movePanel(index, -1)"
-              />
-              <el-button
-                :icon="ArrowDown"
-                :aria-label="`下移${panelLabel(panel)}`"
-                :disabled="saving || index === draftOrder.length - 1"
-                @click="movePanel(index, 1)"
-              />
-            </div>
             <div
               v-if="pluginCards && cardById.has(panel)"
               v-show="openPreferences.includes(panel)"
@@ -200,7 +196,7 @@ THE SOFTWARE.
 </template>
 
 <script setup lang="ts" generic="PanelID extends string">
-import { ArrowDown, ArrowUp, CaretRight, Grid } from '@element-plus/icons-vue'
+import { CaretRight, Grid } from '@element-plus/icons-vue'
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import type { DashboardLayout } from '@/stores/dashboardLayout'
 import { newHomeCard, useHomeLayoutStore, type HomeCardInstance } from '@/stores/homeLayout'
@@ -287,9 +283,6 @@ const dirty = computed(
     draftHidden.value.length !== saved.value.hidden.length ||
     draftHidden.value.some((panel) => !saved.value.hidden.includes(panel)),
 )
-const firstVisible = computed(() =>
-  draftOrder.value.find((panel) => !draftHidden.value.includes(panel)),
-)
 
 function syncFromStore() {
   if (props.pluginCards) {
@@ -329,13 +322,39 @@ async function loadLayout() {
   emit('ready')
 }
 
-function movePanel(index: number, direction: -1 | 1) {
-  const target = index + direction
-  if (target < 0 || target >= draftOrder.value.length || saving.value) return
+function restorePanelRank(panel: PanelID, event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  input.value = String(draftOrder.value.indexOf(panel) + 1)
+}
+
+async function commitPanelRank(panel: PanelID, event: Event) {
+  const input = event.currentTarget as HTMLInputElement
+  const index = draftOrder.value.indexOf(panel)
+  const text = input.value.trim()
+  const rank = /^\d+$/.test(text) ? Number(text) : NaN
+  if (
+    saving.value ||
+    index < 0 ||
+    !Number.isInteger(rank) ||
+    rank < 1 ||
+    rank > draftOrder.value.length
+  ) {
+    restorePanelRank(panel, event)
+    return
+  }
+  input.value = String(rank)
+  if (rank === index + 1) return
+
   const next = [...draftOrder.value]
-  ;[next[index], next[target]] = [next[target], next[index]]
+  next.splice(index, 1)
+  next.splice(rank - 1, 0, panel)
   draftOrder.value = next
   clearSaveFeedback()
+
+  if (event.type === 'keydown') {
+    await nextTick()
+    if (input.isConnected && document.activeElement === document.body) input.focus()
+  }
 }
 
 function setPanelVisibility(panel: PanelID, visible: boolean) {
@@ -508,7 +527,7 @@ onMounted(loadLayout)
 
 .panel-order__row {
   display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto auto;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
   min-width: 0;
@@ -519,15 +538,30 @@ onMounted(loadLayout)
 }
 
 .panel-order__rank {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
+  grid-column: 1;
+  grid-row: 1;
+  box-sizing: border-box;
+  width: 34px;
+  height: 32px;
+  padding: 0 2px;
+  border: 1px solid var(--star-border);
   border-radius: 8px;
   background: var(--star-accent-soft, rgba(145, 103, 255, 0.16));
-  color: var(--el-color-primary-light-3);
-  font-size: 13px;
+  color: var(--star-ink, var(--el-text-color-primary));
+  font: inherit;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
   font-weight: 700;
+  text-align: center;
+}
+
+.panel-order__rank:focus-visible {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 2px;
+}
+
+.panel-order__rank:disabled {
+  opacity: 0.55;
 }
 
 .panel-order__heading {
@@ -652,20 +686,11 @@ onMounted(loadLayout)
 }
 
 .panel-order__priority {
+  grid-column: 3;
+  grid-row: 1;
   color: var(--el-text-color-secondary);
   font-size: 12px;
   white-space: nowrap;
-}
-
-.panel-order__actions {
-  grid-column: -2;
-  grid-row: 1;
-  display: flex;
-  gap: 4px;
-}
-
-.panel-order__actions :deep(.el-button) {
-  margin: 0;
 }
 
 .card-library,
@@ -768,42 +793,12 @@ onMounted(loadLayout)
   }
 
   .panel-order__row {
-    grid-template-columns: 30px minmax(0, 1fr) auto;
     gap: 8px;
     padding-inline: 8px;
   }
 
-  .panel-order__rank {
-    width: 26px;
-    height: 26px;
-  }
-
   .panel-order__priority {
     grid-column: 2;
-    grid-row: 2;
-  }
-
-  .panel-order__actions {
-    grid-column: 3;
-  }
-
-  .panel-order__row:has(.panel-order__priority) .panel-order__actions {
-    grid-row: 1 / span 2;
-  }
-
-  .panel-order__row--plugin .panel-order__actions :deep(.el-button) {
-    width: 34px;
-    padding-inline: 0;
-  }
-}
-
-@media (max-width: 360px) {
-  .panel-order__row--plugin .panel-order__heading {
-    grid-column: 2 / -1;
-    grid-row: 1;
-  }
-
-  .panel-order__row.panel-order__row--plugin .panel-order__actions {
     grid-row: 2;
   }
 }

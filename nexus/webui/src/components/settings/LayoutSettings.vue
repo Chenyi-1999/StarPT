@@ -5,7 +5,7 @@
         id="plugin-task-cards"
         layout-id="home-layout"
         title="首页布局"
-        description="手机端固定单列。任务卡占一整行。勾选要显示的卡片，再调整顺序。"
+        description="手机端固定单列。任务卡占一整行。勾选要显示的卡片。"
         plugin-cards
         :labels="HOME_PANEL_LABELS"
         :store="homeLayout"
@@ -16,7 +16,7 @@
       <LayoutPanelEditor
         layout-id="sites-layout"
         title="做种检索布局"
-        description="手机端固定单列。双列按从左到右、从上到下排列。勾选要显示的模块，再调整顺序。"
+        description="手机端固定单列。双列按从左到右、从上到下排列。勾选要显示的模块。"
         :labels="SITES_PANEL_LABELS"
         :store="sitesLayout"
       />

@@ -1369,3 +1369,10 @@
 - 152 同一已验收 Linux amd64 镜像导出 435311300 字节的压缩流，SHA-256 c568106f8a63d16d4d4dd9b7b41299b054b1d607dad1ba88cff4f2a4178739be。流式验证八个 OCI blob、六层、配置及版本，未再次载入整包。GitHub 52 卷及清单、合并说明、Compose 和校验三项附件的大小和 GitHub 摘要均通过，已公开发行。默认链路上传中间版本出现不完整回执，改用 152 的已验证 TLS 路由及 8 MiB 流式续传，本版完成。
 - Gitee 既有 v1.2.5、v1.2.6 附件合计 798098759 字节，按公开配额无法同时容纳本版完整镜像。保留历史附件，已发布带 Compose 与两份校验文件的预发行，提供同版本 GitHub 镜像入口。独立 Gitee 镜像分发未完成。
 - 152 仍运行 ptmove-nexus:1.2.9，健康已核对。未部署 OVH 或操作 81。回执存放在 D 盘 StarPT 发布暂存目录。对应源码、版本和产物已推送，回执提交随后同步。
+
+## PTM-20261130-LAYOUT-PRIORITY-1210-152 — 2026-11-30T21:05:50+08:00 — Codex /root、layout_priorities、priority_qa，布局优先级序号
+
+- LayoutPanelEditor.vue、LayoutSettings.vue 将首页及做种检索的上下箭头换成左侧可编辑序号。1 排最前，按回车或移开焦点时移动该项并顺延其他项目，无效值与 Escape 恢复原顺序。使用现有保存按钮和布局顺序字段，保留隐藏状态、卡片设置、筛选与原生复选框。
+- 更新 compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 到 v1.2.10，并提交 152 验证的 webui/dist。Prettier、ESLint、Vue 类型检查、13 项前端测试、Vite 构建和 31 个 Go 测试包通过。两个离线 Chrome 验证覆盖桌面和 390、320 像素、键盘、同位置顺延、输入验证、无自动写入、保存刷新和设置保留。152 用真实北洋园 ZIP 隔离验收，首页、做种检索排序接口保存后读取一致。
+- 152 已部署 ptmove-nexus:1.2.10，镜像 ID sha256:7cc96e35ae57170858a272cd814d328101324d1418e756b50e1d9f5ab43c8ac1。公网健康、资源、权限、挂载及 Pull Hub 通过。保留 ptmove-nexus:1.2.9 和原 Compose。构建前仅清理 StarPT 目录中超过 48 小时的可再生 Go 缓存 689543427 字节。未执行真实刷流、发种，未部署 OVH 或操作 81。
+- 本条记录时，Git 提交、推送和发行待完成。Gitee 历史发行附件保留。归档校验与发布结果另记。
