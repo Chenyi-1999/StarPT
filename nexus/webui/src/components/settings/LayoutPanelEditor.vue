@@ -82,19 +82,40 @@
         </details>
 
         <ol class="panel-order" :aria-label="`${title}模块顺序`">
-          <li v-for="(panel, index) in draftOrder" :key="panel" class="panel-order__row">
+          <li
+            v-for="(panel, index) in draftOrder"
+            :key="panel"
+            class="panel-order__row"
+            :class="{ 'panel-order__row--plugin': pluginCards && cardById.has(panel) }"
+          >
             <span class="panel-order__rank" aria-hidden="true">{{ index + 1 }}</span>
-            <label class="panel-order__toggle">
-              <input
-                :id="panelControlId(panel)"
-                type="checkbox"
-                :checked="!draftHidden.includes(panel)"
-                :disabled="saving"
-                :aria-label="`显示${panelLabel(panel)}`"
-                @change="setPanelVisibility(panel, ($event.target as HTMLInputElement).checked)"
-              />
-              <span class="panel-order__name">{{ panelLabel(panel) }}</span>
-            </label>
+            <div class="panel-order__heading">
+              <label class="panel-order__toggle">
+                <input
+                  :id="panelControlId(panel)"
+                  type="checkbox"
+                  :checked="!draftHidden.includes(panel)"
+                  :disabled="saving"
+                  :aria-label="`显示${panelLabel(panel)}`"
+                  @change="setPanelVisibility(panel, ($event.target as HTMLInputElement).checked)"
+                />
+                <span class="panel-order__name" :title="panelLabel(panel)">{{
+                  panelLabel(panel)
+                }}</span>
+              </label>
+              <button
+                v-if="pluginCards && cardById.has(panel)"
+                class="card-preferences-toggle"
+                type="button"
+                :aria-label="`卡片设置：${panelLabel(panel)}`"
+                :aria-expanded="openPreferences.includes(panel)"
+                :aria-controls="preferencesControlId(panel)"
+                @click="togglePreferences(panel)"
+              >
+                <el-icon aria-hidden="true"><CaretRight /></el-icon>
+                卡片设置
+              </button>
+            </div>
             <span v-if="draftHidden.includes(panel)" class="panel-order__priority">已隐藏</span>
             <span v-else-if="panel === firstVisible" class="panel-order__priority">最高优先级</span>
             <div class="panel-order__actions" :aria-label="`${panelLabel(panel)}排序`">
@@ -111,12 +132,12 @@
                 @click="movePanel(index, 1)"
               />
             </div>
-            <details
-              v-if="pluginCards && cardById.get(panel)"
+            <div
+              v-if="pluginCards && cardById.has(panel)"
+              v-show="openPreferences.includes(panel)"
+              :id="preferencesControlId(panel)"
               class="card-preferences"
-              @toggle="togglePreferences(panel, $event)"
             >
-              <summary>卡片设置</summary>
               <DashboardCardPreferences
                 v-if="openPreferences.includes(panel)"
                 :card="cardById.get(panel)!"
@@ -133,7 +154,7 @@
                 @click="removeCard(panel)"
                 >从布局移除</el-button
               >
-            </details>
+            </div>
           </li>
           <li
             v-for="{ plugin, definition } in availableCards"
@@ -163,7 +184,7 @@
 </template>
 
 <script setup lang="ts" generic="PanelID extends string">
-import { ArrowDown, ArrowUp, Grid } from '@element-plus/icons-vue'
+import { ArrowDown, ArrowUp, CaretRight, Grid } from '@element-plus/icons-vue'
 import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import type { DashboardLayout } from '@/stores/dashboardLayout'
 import { newHomeCard, useHomeLayoutStore, type HomeCardInstance } from '@/stores/homeLayout'
@@ -336,11 +357,14 @@ async function enableAvailableCard(plugin: DashboardPlugin, definition: Dashboar
   document.getElementById(panelControlId(panel))?.focus()
 }
 
-function togglePreferences(panel: PanelID, event: Event) {
-  const details = event.target as HTMLDetailsElement
-  openPreferences.value = details.open
-    ? [...new Set([...openPreferences.value, panel])]
-    : openPreferences.value.filter((id) => id !== panel)
+function preferencesControlId(panel: PanelID) {
+  return props.layoutId + '-preferences-' + panel
+}
+
+function togglePreferences(panel: PanelID) {
+  openPreferences.value = openPreferences.value.includes(panel)
+    ? openPreferences.value.filter((id) => id !== panel)
+    : [...openPreferences.value, panel]
 }
 
 function updateCard(updated: HomeCardInstance) {
@@ -352,6 +376,7 @@ function removeCard(id: PanelID) {
   draftCards.value = draftCards.value.filter((card) => card.id !== id)
   draftOrder.value = draftOrder.value.filter((panel) => panel !== id)
   draftHidden.value = draftHidden.value.filter((panel) => panel !== id)
+  openPreferences.value = openPreferences.value.filter((panel) => panel !== id)
   clearSaveFeedback()
 }
 
@@ -497,6 +522,20 @@ onMounted(loadLayout)
   font-weight: 700;
 }
 
+.panel-order__heading {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.panel-order__heading .panel-order__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .panel-order__toggle {
   display: flex;
   align-items: center;
@@ -563,8 +602,38 @@ onMounted(loadLayout)
   color: var(--el-text-color-secondary);
 }
 
-.card-library summary,
-.card-preferences summary {
+.card-preferences-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  min-height: 26px;
+  padding: 0 2px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.card-preferences-toggle:hover,
+.card-preferences-toggle[aria-expanded='true'] {
+  color: var(--el-color-primary);
+}
+
+.card-preferences-toggle:focus-visible {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 2px;
+}
+
+.card-preferences-toggle[aria-expanded='true'] .el-icon {
+  transform: rotate(90deg);
+}
+
+.card-library summary {
   padding: 4px 0;
   cursor: pointer;
   font-size: 13px;
@@ -637,6 +706,22 @@ onMounted(loadLayout)
 
   .panel-order__row:has(.panel-order__priority) .panel-order__actions {
     grid-row: 1 / span 2;
+  }
+
+  .panel-order__row--plugin .panel-order__actions :deep(.el-button) {
+    width: 34px;
+    padding-inline: 0;
+  }
+}
+
+@media (max-width: 360px) {
+  .panel-order__row--plugin .panel-order__heading {
+    grid-column: 2 / -1;
+    grid-row: 1;
+  }
+
+  .panel-order__row.panel-order__row--plugin .panel-order__actions {
+    grid-row: 2;
   }
 }
 </style>

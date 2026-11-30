@@ -2,7 +2,7 @@ package bootstrap
 
 import "github.com/gin-gonic/gin"
 
-const forkVersion = "1.2.7"
+const forkVersion = "1.2.8"
 
 // registerForkUpdateRoutes 提供本改版的离线版本信息；升级通过已校验的 Docker 发布包完成。
 // 不请求上游升级服务，也不下载或安装原版二进制，避免覆盖本改版模块和数据结构。
@@ -17,6 +17,11 @@ func registerForkUpdateRoutes(engine *gin.Engine) {
 		history := []gin.H{
 			{
 				"version": forkVersion,
+				"date":    "2026-11-30",
+				"changes": []string{"把卡片设置放到首页布局的卡片名称旁"},
+			},
+			{
+				"version": "1.2.7",
 				"date":    "2026-11-30",
 				"changes": []string{
 					"在首页布局统一管理插件任务卡，自动列出可用卡片",
