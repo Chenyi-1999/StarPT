@@ -1282,3 +1282,68 @@
 - 152 从原验收归档续传第 8 至 11 卷、分卷校验文件和合并说明。保留已发布的前 7 卷及 3 个标准附件。完整镜像 414812576 字节，SHA-256 cc4b2934631928183dec94eae17c5024d1a2282863e37d5f9317f2c27c2b6140，与原发布产物一致。
 - 第一次回读时第 3 卷未通过校验，保持预发行状态。第二次从 Gitee 回读 16 个附件的 SHA-256 全部通过，已改为正式发行。复核仅 v1.2.5、v1.2.6 保留上传附件，其余发行记录和全部 Git 标签引用一致。完整回执保存在 D 盘和 152 的对应版本暂存目录。
 - 使用 152 做读取、上传和下载校验。未重建镜像，未切换任何部署，未修改 GitHub 发行或操作 81。本条写入时待 Git 提交及推送。
+
+
+## PTM-20261130-AUTOMATION-TARGET-SEEDING-152 — 2026-11-30T12:43:05+08:00 — Codex /root，自动转种目标做种设置
+
+- 自动转种插件增加可清空的目标种子标签、分类和做种目录。源种下载目录仍用于源种下载。新任务冻结目标选项；空标签和分类不传给 qB，空目录沿用源数据位置。显式目录用于校验其中已有的文件。同一哈希复用源种任务。
+- 涉及 nexus/webui/src/components/settings/AutomationSettings.vue、nexus/server/internal/service/{processing/automation/policy.go,downloaderclient/client.go,migrationflow/automation_service.go,migrationflow/automation_reconcile.go}、各层相关回归测试及 docs/API_CONTRACT.md。152 修改 /opt/gpt-ptmove-nexus/compose.ptmove.yaml 的镜像默认值，构建与核对记录在 releases/automation-target-seeding-261130.FKmbe4。
+- 152 的 Go 全量测试、qB 模拟加种与校验测试、Vue 类型检查、前端 10 项测试、生产构建通过。隔离实例验证默认空值、认证、修改、重启后保存值、清空和插件资源。首次资源检查从入口脚本直接查找设置包失败，改为沿插件脚本查找后通过。生产容器健康，插件资源与设置鉴权响应正常，持久化挂载、运行参数及 Pull Hub 核对一致。
+- 152 已部署 ptmove-nexus:1.2.5-automation-target-seeding.1，镜像 ID sha256:db748a6a04c3e8f1511910f9196374103e0f742af01c9233de357978eaad6f5f；原镜像及 Compose 回退副本已保留。未执行真实发种或真实 qB 加种，未提交、推送、发布分发或部署至 OVH。
+
+## PTM-20261130-AUTOMATION-MULTI-REVIEW-152 — 2026-11-30T13:34:56+08:00 — Codex /root、review_ui、home_ui、multi_route，自动转种多站和首页核对
+
+- 自动化规则支持选择 1–5 个目标站并收起/展开，保留填写状态。预览展示每站检查结果，旧单站配置继续工作。一次源种下载在完整校验后创建各站独立任务，每个源资源共用一个月度名额。查重、发布尝试和核对按目标站分别保存。部分目标预检未知时保留独立的核对任务。共享下载遇重复仅保留文件。
+- 新增待核对列表 API，并在插件中展示上传结果、查重、人工确认截图等任务及对应动作。首页展示开关写入现有布局配置，默认隐藏。首页卡片列出进行中和待核对任务，点击后定位插件对应记录。
+- 修改 docs/API_CONTRACT.md、Go 后端 automation* 规则、路由、仓库、流程和回归测试，以及首页布局服务和 HTTP 测试。前端修改 AutomationSettings.vue、HomeView.vue、PluginsView.vue 和 homeLayout.ts。152 更新 /opt/gpt-ptmove-nexus/compose.ptmove.yaml 的镜像默认值。
+- 152 Go 全量测试、前端类型检查、10 项前端测试和 Vite 生产构建通过。共享源配额回归首次发现 GORM 更新后漏建目标任务，修复后通过。隔离 API 验证多选保存和重启保留、核对列表与首页开关默认值。Playwright 用本机隔离数据及同一前端产物验证桌面和手机、折叠保留输入、首页开关和任务深链接、核对对话框与最终中文状态。152 隔离容器的内部网络回环访问改由网络命名空间核对，结果通过。
+- 152 已部署 ptmove-nexus:1.2.5-automation-multi-review.2，镜像 ID sha256:c9f183f5aeb91c814f506e1b71b525ab8018ec2359ba828f2fc0f117cab55a41。生产健康检查、页面资源、鉴权响应、持久挂载及 Pull Hub 核对通过。旧镜像、原 Compose 及通过 SQLite quick_check 的部署前数据库快照已保留。真实 PT 发种未执行。未提交、推送、发布分发或部署到 OVH。
+
+## PTM-20261130-AUTOMATION-RINGS-AND-COLLAPSE-152 — 2026-11-30T17:56:25+08:00 — Codex /root、publish_overview，首页三圆环和插件折叠
+
+- HomeView.vue 首页卡片用三个独立圆环显示下载中、待发布、待核对。点击切换对应列表。按卡片实际宽度切换右侧或下方布局。任务区支持滚轮、触摸和键盘滚动。下载进度使用已核实数据，待核对保留单项跳转。AutomationSettings.vue 的候选预览与任务/运行记录可折叠，保留勾选和当前页签，主动预览后打开候选。
+- Go 待发布只读接口按源任务分组，任何已选站点尚未确认发布则整组保留一条。每站按持久证据显示已发布、重复、失败、未发布；新任务冻结所选站点和已确认重复的预检证据，旧任务使用可找到的运行快照及任务状态。涉及 automation_handler.go、automation_publish_overview 相关仓库、服务与测试、automation_targets.go、automation_service.go、policy.go 和 docs/API_CONTRACT.md。
+- Go 全量回归、10 项前端测试、类型检查、生产构建、152 隔离镜像启动及新接口验证通过。隔离数据库验证同一源资源仅列一条、四种站点状态及全部成功后移出。Playwright 用本机隔离实例和已构建前端验证折叠、宽窄布局、切换圆环、下载进度、滚动、四色标签和核对跳转。初次浏览器脚本在登录重定向及隐藏的复选框输入处超时，改用登录页和可见控件后通过。
+- 152 已部署 ptmove-nexus:1.2.5-automation-dashboard.1，镜像 ID sha256:69e6d73fe2d21d5bb736c0796fdd9f46f290c2dff9ca85fc7cf4d3056e9aea8b。变更 /opt/gpt-ptmove-nexus/compose.ptmove.yaml，原 Compose 和镜像保留。生产健康、资源、鉴权、挂载和 Pull Hub 核对通过。未真实发种、未接触 81、未提交推送或分发。
+
+## PTM-20261130-STARPT-WORKBENCH-PLUGIN-CARDS-152 — 2026-11-30T18:37:08+08:00 — Codex /root、dashboard_registry、dashboard_card_view、dashboard_layout_backend、dashboard_readonly_review，重构首页插件卡片
+
+- 在隔离工作区 .worktree-lite/261130-workbench-plugin-cards，以 c12d7f6 为基线合入 152 在用的自动转种多站、任务核对、三圆环及规则／候选／任务折叠改动，保留主目录和参考工作树的既有未提交内容。Windows 未安装 Bash/WSL，采用同一 Git 工作树隔离方式创建 detached 工作区。
+- 插件服务的 dashboard.go、catalog.go、package_types.go、package_manager.go、metrics.go 和 plugin_dashboard.go 提供鉴权的只读卡片目录。插件可声明稳定的 ID、版本、标题、宽度、宿主数据源、实例筛选及受控详情入口，显式刷新后发现。下载器统计示例 ZIP 升至 2.2.0，兼容旧版 ZIP。文档更新 docs/STARPT_PLUGINS.md 和 docs/API_CONTRACT.md。
+- 前端改动涉及 HomeView.vue、PluginsView.vue、homeLayout.ts、LayoutPanelEditor.vue、DashboardCardPreferences.vue、components/dashboard 及缓存测试。设置页加卡片库、搜索、排序、显隐、宽度和实例筛选，插件页共享显隐状态。布局设置 Go 服务保存每个实例并兼容旧请求。占用较大的下载器查询复用现有快照，浏览器按会话合并相同 GET。卡片显示真实零值、未知、陈旧、读取失败及部分来源失败。
+- 自动转种保留三个可选圆环与滚动详情，宽卡右侧、窄卡下方。工作台 GET 使用真实总数和有限预览。任务按源资源聚合多站状态，未知单独显示。月成功按源资源去重，待核对直达原任务。涉及 automation_handler.go、automation_repository.go、automation_service.go 和 automation_publish_overview.go 及测试。
+- 152 完成 31 个 Go 测试包、13 项前端测试、Vue 类型、Vite 构建及隔离镜像启动。本机定向 ESLint、源码校验清单和 git diff --check 通过。初次 152 归档缺站点说明测试输入，补齐后全量通过。本机较广 Go 测试有 Windows 独占 SQLite 文件的清理失败，152 的 Linux 全量回归通过。上线用源码压缩包 SHA-256 为 0f6c44d764e9cfd3cb93d2193498ca41e9901441262db0e1e675fabc7e6006e9，核对 722 个输入文件。
+- 用 152 内部 Docker 网络、两个模拟 qB、真实下载器统计 ZIP 和隔离数据库验收。确认刷新前后插件发现、18 条下载中使用 16 条 API 明细预览、同资源两站成功占 1 份额度。浏览器在 1000、1440、390 像素视口验证宽窄布局、颜色和文字、滑动、筛选含零结果、插件页显隐、两个下载器实例、503 单卡隔离和核对跳转。重启及插件停用和再启用保留布局。初次副作用校验发现已有后台轮询连带更新时间字段，把两项轮询时钟和业务状态分开核验后业务无写入。浏览器仅 GET，模拟 qB 无添加、删除或任务修改，发布账本、队列、计划与配置校验通过。
+- 152 已切换 /opt/gpt-ptmove-nexus/compose.ptmove.yaml 至 ptmove-nexus:1.2.6-workbench.1，镜像 ID sha256:63abb32c3c5a892acce7390f1b69d76eaef8c4585586c304b1ea8ecfd85e5eed。回环与公网健康、接口鉴权、新前端资源、持久挂载、配置、插件包、业务记录和 Pull Hub 核对通过。上版镜像、Compose 和通过 quick_check 的部署前 SQLite 快照保留于 152 对应发布暂存目录，隔离容器和网络已清理。桌面、移动端及布局截图与回执存放在 D 盘暂存目录。本次未提交、推送、发布或部署 OVH，未操作 81。
+- 当前支持自动转种、下载器统计和宿主指标数据源。追加任意新业务数据源需扩展宿主只读适配器。插件趋势、排行、分布、表格、时间线、缩略图、倒计时和步骤条留待实际使用的插件接入。
+
+## PTM-20261130-TJUPT-HOME-CARD-152 — 2026-11-30T18:57:06+08:00 — Codex /root、tjupt_summary，北洋园刷流首页卡片
+
+- 在独立工作树以 152 的 1.2.6-workbench.1 发布源码为基础。现有 tjupt-rss ZIP 通过已授权宿主能力发现 overview 卡片，复用插件页及布局页的开关，默认隐藏。未修改插件包。
+- 北洋园卡片展示 RSS 循环状态、台账在管数及上限、容量占用及上限、操作待确认数、最近运行结果及时间。已有 feed GET 按所选下载器读取台账并汇总真实数字。无有效下载器则显示未知。不开启循环、不查询 RSS、H&R 或真实 qB。
+- 修改 Go 的 tjupt_feed_repository.go、tjupt_feed.go、plugins/dashboard.go、package_manager.go 和对应测试。新增 tjuptFeedAdapter.ts，接入 dashboard/types.ts、adapters.ts。更新 docs/STARPT_PLUGINS.md 与 152 的 compose.ptmove.yaml。
+- Go 全量、前端测试、Vue 类型检查及 Vite 构建通过。152 隔离容器用现有 ZIP 验证发现、授权、零值及按下载器统计、卡片布局持久化。初次隔离未显式刷新插件目录，补刷新后通过。Windows 本机不能加载 WASM 包，浏览器用模拟目录和台账结果验证桌面、移动端、开关、容量进度与 GET 行为，152 的 Linux 隔离测试验证真实 ZIP。首轮部署脚本仍引用较旧基准镜像，预检查拒绝切换，修正为实际 1.2.6-workbench.1 后通过。
+- 已在 152 切换 ptmove-nexus:1.2.6-tjupt-card.1，镜像 ID sha256:f22d16eb7cb6af53a07d53fc2fa3069d181d1005ce00c1207eb11a57dbdfa17c，健康、权限、挂载、静态资源及 Pull Hub 验收通过。保留原镜像及 Compose 回退文件。未提交、推送、分发或部署 OVH。未操作 81。
+
+## PTM-20261130-WORKBENCH-CARD-DISCLOSURES-152 — 2026-11-30T19:20:19+08:00 — Codex /root、collapse_ui、tjupt_prefs，卡片管理对齐与折叠摘要
+
+- PluginsView.vue 统一首页显示复选框与「管理卡片布局」的行间距及垂直对齐，布局入口使用 StarPT 配色和 Uiverse Mechanical Button 的内阴影及按压反馈。
+- AutomationSettings.vue 与新增的 AutomationDisclosure.vue 将自动化规则、候选预览、任务与运行记录接入带描边动画的键盘可操作开关，切换显示「展开／收起」，折叠保留摘要、候选勾选和记录页签。窄屏摘要换行，收起时隐藏空白卡片内容。两个引用动效保留作者及 MIT 许可，支持减少动态效果。
+- plugins/dashboard.go、package_tjupt_test.go、settings/sites_layout.go、sites_layout_test.go、dashboard 的 types.ts、adapters.ts、tjuptFeedAdapter.ts、DashboardCardPreferences.vue 和 docs/STARPT_PLUGINS.md 接入北洋园每张卡片的在管种子、容量占用、待确认和最近运行四项选择。旧卡片默认显示全部，至少保留一项。现有 RSS 循环状态继续显示。
+- 152 Go 全量 31 个测试包、前端 13 项测试、Vue 类型检查和 Vite 构建通过。真实已装 ZIP 的隔离容器通过鉴权、选择保存、旧布局、无效设置拒绝和只读检查。浏览器以隔离数据验证桌面／手机布局、控件对齐、机械动效、北洋园选项保存以及三个收起摘要、键盘和减少动效。Windows 浏览器测试模拟插件目录和台账响应，真实 ZIP 验证在 152 完成。
+- 152 已部署 ptmove-nexus:1.2.6-card-controls.3，镜像 ID sha256:1d441335d2718b9d89dc4719481c15dae018c46bbb7da2d263b69325c9c7dbae。更新 /opt/gpt-ptmove-nexus/compose.ptmove.yaml，健康、鉴权、静态资源、挂载和 Pull Hub 检查通过。回退镜像与原 Compose 已保留。健康接口沿用现有应用版本 1.2.6-workbench.1。未启动真实刷流或转种任务，未提交、推送、分发、部署 OVH 或操作 81。
+
+## PTM-20261130-COMPACT-DISCLOSURE-152 — 2026-11-30T19:40:38+08:00 — Codex /root、compact_layout_link，标题旁的折叠开关与等高布局入口
+
+- AutomationDisclosure.vue 采用 Bodyhc 的滑块与纵向滑动文字动画，保留来源和 MIT 许可。三个区块的开关贴近标题，深色轨道显示「展开」以及金色轨道显示「收起」。折叠保留摘要，键盘、焦点和减少动效可用。
+- PluginsView.vue 将「管理卡片布局」与同行复选框文案共用字号及行高，按钮只增加左右各 4px，内描边与机械按压继续提供反馈。
+- 本机定向 Prettier、ESLint、git diff --check 通过。152 前端 13 项测试、类型检查、生产构建通过。最初阶段目录缺少相对路径所需的站点说明，恢复发布源码目录结构后通过。隔离 Docker 镜像鉴权、健康、插件页及实际构建资源验证通过。使用同一前端产物以 1440、390、320 像素在浏览器核对对齐、动画、折叠摘要、键盘、减少动效、候选勾选与记录页签保留、布局页跳转。
+- 152 已部署 ptmove-nexus:1.2.6-compact-disclosure.1，镜像 ID sha256:8fae48ed63c70794c6b559a1ff99f96e88605a8dc11093a1c8c80a037eeb8809。Compose 更新后健康、权限、资源、挂载及 Pull Hub 验收通过。保留原镜像和切换前 Compose。未提交、推送、分发、部署 OVH 或操作 81。
+
+## PTM-20261130-PLUGIN-TASK-CARDS-127-152 — 2026-11-30T20:16:38+08:00 — Codex /root、task_card_layout、release_map，统一插件任务卡管理
+
+- PluginsView.vue 移除单个插件内的首页显隐写入及入口，把「管理插件任务卡」放在「刷新插件」旁，直达首页布局。LayoutPanelEditor.vue、LayoutSettings.vue 与 homeLayout.ts 自动列出新发现的任务卡，默认未勾选，保存时才写入；已有卡片的顺序、显隐、宽度、筛选和多实例继续使用同一布局。
+- docs/STARPT_PLUGINS.md 更新入口和使用方式。compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 更新 v1.2.7 标识；提交包含此前已在 152 运行的自动转种、插件卡片和北洋园功能源码及本次验证的 webui/dist 产物。
+- 152 全量 31 个 Go 测试包、13 项前端测试、类型检查和生产构建通过。本机 Prettier、ESLint、桌面和手机 Playwright 验证顶部入口、保存前无写入、显示与隐藏、刷新后仍保留设置、键盘操作及原有卡片配置。152 隔离容器用已装北洋园 ZIP 验证鉴权、卡片发现、布局保存、隐藏后筛选保留及静态资源。
+- 152 已部署 ptmove-nexus:1.2.7，镜像 ID sha256:c1865a60611f53467a518d142eb31e1e616fe9cde067ab4a46b99c828b9b1e3f。公网健康、资源、权限、持久挂载、Pull Hub 验收通过。保留 ptmove-nexus:1.2.6-compact-disclosure.1 和切换前 Compose。未触发真实刷流或发种，未部署 OVH 或操作 81。
+- 截至本条记录 Git 提交、推送和发行待完成。152 的整包二次载入校验因磁盘剩余空间不足未完成，切换为流式归档校验与分卷分发。发行结果另记。

@@ -178,7 +178,7 @@ func (m *automationPluginReconcileDownloader) Trackers(string) ([]downloaderclie
 	return []downloaderclient.AutomationTracker{{URL: "https://" + m.announceHost + "/announce", Status: 2}}, nil
 }
 
-func (m *automationPluginReconcileDownloader) EnsureTargetSeeding([]byte, string, string, string) error {
+func (m *automationPluginReconcileDownloader) EnsureTargetSeeding([]byte, string, string, string, downloaderclient.AddTorrentOptions) error {
 	m.target++
 	if m.onTarget != nil {
 		return m.onTarget()

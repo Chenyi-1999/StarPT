@@ -2,7 +2,7 @@
   "schema_version": 2,
   "id": "downloader-summary",
   "name": "下载器统计",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "按下载器查看种子统计，支持组合筛选与按组展开名单。",
   "capabilities": ["downloader.summary", "downloader.inventory"],
   "fields": [
@@ -10,5 +10,16 @@
   ],
   "actions": [
     {"id": "summary", "label": "查看下载器统计"}
+  ],
+  "dashboard_cards": [
+    {
+      "id": "inventory",
+      "version": 1,
+      "title": "下载器统计",
+      "source": "downloader.inventory",
+      "width": "normal",
+      "target": "plugin",
+      "filters": ["downloader_id", "category", "tag", "tracker", "status"]
+    }
   ]
 }

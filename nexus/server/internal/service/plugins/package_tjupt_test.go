@@ -110,3 +110,30 @@ func TestTjuptFeedRestoreRejectsInvalidHostContract(t *testing.T) {
 		t.Fatalf("invalid cached contract was accepted: %+v", snapshot)
 	}
 }
+
+func TestTjuptFeedProvidesHostDashboardCard(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+	manifest := fixtureTjuptFeedManifest()
+	writeTestPackage(t, dataDir, manifest, fixtureWASM(`{"host_action":"preview"}`, nil), "plugin.wasm")
+	manager := testPackageManager(t, dataDir)
+	if snapshot, err := manager.Refresh(ctx); err != nil || len(snapshot.Items) != 1 {
+		t.Fatalf("refresh: %+v, %v", snapshot, err)
+	}
+	if len(manager.active[manifest.ID].record.Manifest.DashboardCards) != 0 {
+		t.Fatal("host default mutated the installed manifest")
+	}
+	if _, err := manager.SetEnabled(manifest.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	item, err := testPackageManager(t, dataDir).Get(manifest.ID)
+	if err != nil || item.Enabled || len(item.DashboardCards) != 1 {
+		t.Fatalf("dashboard after restore: %+v, %v", item, err)
+	}
+	card := item.DashboardCards[0]
+	if card.ID != "overview" || card.Source != DashboardSourceTjuptFeed ||
+		card.Title != "北洋园刷流" || card.Width != "normal" || card.Target != DashboardTargetPlugin ||
+		len(card.Filters) != 1 || card.Filters[0] != "tjupt_sections" {
+		t.Fatalf("unexpected host card: %+v", card)
+	}
+}

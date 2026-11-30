@@ -32,12 +32,13 @@ type Block struct {
 }
 
 type Manifest struct {
-	SchemaVersion int     `json:"schema_version"`
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	Version       string  `json:"version"`
-	Description   string  `json:"description,omitempty"`
-	Blocks        []Block `json:"blocks"`
+	SchemaVersion  int             `json:"schema_version"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Version        string          `json:"version"`
+	Description    string          `json:"description,omitempty"`
+	Blocks         []Block         `json:"blocks"`
+	DashboardCards []DashboardCard `json:"dashboard_cards,omitempty"`
 }
 
 type Issue struct {
@@ -209,7 +210,7 @@ func validate(m Manifest) error {
 		}
 		return errors.New("内容块类型、入口或数据指标不受支持")
 	}
-	return nil
+	return normalizeDashboardCards(m.DashboardCards, false)
 }
 
 func validText(s string, limit int, required bool) bool {
@@ -221,14 +222,6 @@ func allowedTarget(target string) bool {
 	switch target {
 	case "/torrents", "/data", "/seed-maintenance", "/publish-logs", "/sites",
 		"/settings/downloader", "/settings/api", "/settings/site-profiles", "/settings/transfer", "/settings/automation":
-		return true
-	}
-	return false
-}
-
-func KnownMetric(metric string) bool {
-	switch metric {
-	case "visible_torrents", "transfer_drafts", "configured_sites":
 		return true
 	}
 	return false

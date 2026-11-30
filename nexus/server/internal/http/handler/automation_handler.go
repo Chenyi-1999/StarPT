@@ -99,6 +99,34 @@ func (h *AutomationHandler) ListRuns(c *gin.Context) {
 
 // ListTasks 返回真实任务和保守配额。
 func (h *AutomationHandler) ListTasks(c *gin.Context) {
+	ctx := c.Request.Context()
+	if c.Query("downloading") == "1" {
+		result, status := h.service.ListDownloadingTasks(ctx)
+		c.JSON(status, result)
+		return
+	}
+	if c.Query("preview") == "1" {
+		if c.Query("publish_pending") == "1" {
+			result, status := h.service.ListPendingPublishPreview(ctx)
+			c.JSON(status, result)
+			return
+		}
+		if c.Query("review") == "1" {
+			result, status := h.service.ListReviewPreview(ctx)
+			c.JSON(status, result)
+			return
+		}
+	}
+	if c.Query("publish_pending") == "1" {
+		result, status := h.service.ListPendingPublishTasks(c.Request.Context())
+		c.JSON(status, result)
+		return
+	}
+	if c.Query("review") == "1" {
+		result, status := h.service.ListReviewTasks(c.Request.Context())
+		c.JSON(status, result)
+		return
+	}
 	if c.Query("active") == "1" {
 		result, status := h.service.ListActiveTasks(c.Request.Context())
 		c.JSON(status, result)

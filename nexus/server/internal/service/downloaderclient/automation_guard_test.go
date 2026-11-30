@@ -83,6 +83,67 @@ func TestAutomationAddRejectsPreexistingHash(t *testing.T) {
 	}
 }
 
+// TestAutomationTargetAddOptions 验证首次补种传递目标选项，空值不写入标签或分类。
+func TestAutomationTargetAddOptions(t *testing.T) {
+	tracker := "https://127.0.0.1/announce"
+	info := "d6:lengthi1e4:name4:test12:piece lengthi1e6:pieces20:012345678901234567897:privatei1ee"
+	data := []byte(fmt.Sprintf("d8:announce%d:%s4:info%se", len(tracker), tracker, info))
+	meta, err := acquirefetch.ParseTorrentMeta(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, savePath, tags, category string
+		options                        AddTorrentOptions
+	}{
+		{name: "blank", savePath: "/nas/source", options: AddTorrentOptions{Tags: []string{"", " "}, Category: " "}},
+		{name: "configured", savePath: "/nas/seed", tags: "自动转种,目标站", category: "转种", options: AddTorrentOptions{Tags: []string{" 自动转种 ", "", "目标站", "自动转种"}, Category: " 转种 "}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var added, checked atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/app/version":
+					fmt.Fprint(w, "v5.2.1")
+				case "/api/v2/torrents/info":
+					fmt.Fprint(w, "[]")
+				case "/api/v2/torrents/add":
+					if added.Swap(true) {
+						t.Error("target torrent added twice")
+					}
+					if err := r.ParseMultipartForm(1 << 20); err != nil {
+						t.Errorf("invalid multipart form: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					for key, want := range map[string]string{"savepath": tc.savePath, "stopped": "true", "skip_checking": "false", "autoTMM": "false", "tags": tc.tags, "category": tc.category} {
+						values, present := r.MultipartForm.Value[key]
+						if (want == "" && present) || (want != "" && (len(values) != 1 || values[0] != want)) {
+							t.Errorf("%s = %v, want %q or omitted if blank", key, values, want)
+						}
+					}
+					fmt.Fprint(w, "Ok.")
+				case "/api/v2/torrents/recheck":
+					if !added.Load() || checked.Swap(true) || r.FormValue("hashes") != meta.InfoHash {
+						t.Error("expected a single recheck of the added target hash")
+					}
+				default:
+					t.Errorf("unexpected qB endpoint %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			downloader := Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}
+			if err := downloader.EnsureTargetSeeding(data, "fixture.torrent", tc.savePath, meta.InfoHash, tc.options); err != nil {
+				t.Fatal(err)
+			}
+			if !added.Load() || !checked.Load() {
+				t.Fatal("target add and recheck requests were not both sent")
+			}
+		})
+	}
+}
+
 // TestAutomationStatusDistinguishesUnknownFromAbsent 防止异常下载器响应被解释为种子不存在。
 func TestAutomationStatusDistinguishesUnknownFromAbsent(t *testing.T) {
 	payload := atomic.Value{}

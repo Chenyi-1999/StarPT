@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/pt-nexus/server/internal/repository"
 	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
@@ -95,7 +96,16 @@ func (s *AutomationService) reconcileTask(ctx context.Context, task repository.A
 			s.failTask(task, "目标种子元数据不可用，请重新登记核对", true)
 			return
 		}
-		if err = d.EnsureTargetSeeding(data, task.ID+"-target.torrent", task.SavePath, task.TargetHash); err != nil &&
+		savePath := task.SavePath
+		// 同一哈希复用源种任务，保留它的文件位置。
+		if targetPath := strings.TrimSpace(snapshot.Settings.TargetSavePath); targetPath != "" && !strings.EqualFold(task.InfoHash, task.TargetHash) {
+			savePath = targetPath
+		}
+		options := downloaderclient.AddTorrentOptions{
+			Tags:     strings.Split(snapshot.Settings.TargetTags, ","),
+			Category: snapshot.Settings.TargetCategory,
+		}
+		if err = d.EnsureTargetSeeding(data, task.ID+"-target.torrent", savePath, task.TargetHash, options); err != nil &&
 			!gateRefusedRepair && !errors.Is(err, repository.ErrAutomationPluginDisabled) {
 			s.failTask(task, "目标补种结果未确认，请核对下载器后再登记核对", true)
 			return

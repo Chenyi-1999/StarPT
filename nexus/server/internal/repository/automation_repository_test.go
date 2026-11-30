@@ -62,6 +62,92 @@ func TestAutomationQuotaConcurrentReservation(t *testing.T) {
 	}
 }
 
+// TestAutomationSourceGroupsShareQuota 验证共享一次下载的多个目标站独立尝试且只占一个月度名额。
+func TestAutomationSourceGroupsShareQuota(t *testing.T) {
+	r := automationTestRepo(t)
+	now := time.Date(2026, 10, 20, 2, 0, 0, 0, time.UTC)
+	if err := r.SaveSettings(`{"enabled":true,"auto_publish":true,"monthly_limit":1}`, false, now); err != nil {
+		t.Fatal(err)
+	}
+	owner := automationTestTask("source-owner")
+	owner.InfoHash = strings.Repeat("a", 40)
+	owner.State = "downloading"
+	owner.DownloadAttempted = true
+	owner.TorrentPath = "/automation/source.torrent"
+	owner.LeaseToken, owner.LeaseUntil = "download-token", now.Add(time.Minute).UnixMilli()
+	if err := r.Reserve(&owner, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	targets := []AutomationTask{{ID: "site-2", Target: "second", Snapshot: "{}"}, {ID: "site-3", Target: "third", Snapshot: "{}"}}
+	if err := r.CompleteSourceDownload(owner, "preparing", "checked", targets, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CompleteSourceDownload(owner, "preparing", "checked", targets, now); err == nil {
+		t.Fatal("stale download lease created target tasks again")
+	}
+	child, err := r.Task("site-2")
+	if err != nil || child.SourceTaskID != owner.ID || child.DownloadAttempted || child.TorrentPath != owner.TorrentPath ||
+		child.InfoHash != owner.InfoHash {
+		t.Fatalf("invalid shared download: %+v; %v", child, err)
+	}
+	checkQuota := func(published, pending int64) {
+		t.Helper()
+		row, err := r.Quota(owner.Month)
+		if err != nil || row.Count != 1 || row.Bytes != owner.Size || row.Published != published || row.Pending != pending {
+			t.Fatalf("incorrect resource quota: %+v; %v", row, err)
+		}
+	}
+	checkQuota(0, 1)
+	if err := r.Cancel("site-3", now); err != nil {
+		t.Fatal(err)
+	}
+	checkQuota(0, 1)
+	for i, id := range []string{owner.ID, child.ID} {
+		queueID := int64(i + 10)
+		if err := r.db.Model(&AutomationTask{}).Where("id = ?", id).Updates(map[string]any{"state": "queued_publish", "queue_id": queueID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := r.BeginPublish(queueID, now); err != nil {
+			t.Fatalf("same source was charged again at publish: %v", err)
+		}
+		checkQuota(0, 1)
+		if i == 1 {
+			if err := r.db.Model(&AutomationTask{}).Where("id = ?", id).Update("state", "published").Error; err != nil {
+				t.Fatal(err)
+			}
+			checkQuota(1, 0)
+		}
+	}
+	other := automationTestTask("other-source")
+	if err := r.Reserve(&other, 1, 0); !errors.Is(err, ErrAutomationQuota) {
+		t.Fatalf("another resource bypassed the monthly limit: %v", err)
+	}
+}
+
+// TestReviewTasksIncludesManualChecksOnly 验证截图审核与待核对结果不会被常规任务挤出。
+func TestReviewTasksIncludesManualChecksOnly(t *testing.T) {
+	r := automationTestRepo(t)
+	for i, row := range []struct{ state, message string }{
+		{"needs_review", "结果未知"},
+		{AutomationStateWaitingTarget, "目标待核对"},
+		{AutomationStateWaitingMedia, "已有人工截图待确认或需修复，保留原有选择"},
+		{AutomationStateWaitingMedia, "等待飞牛客户端"},
+		{"succeeded", "已完成"},
+	} {
+		task := automationTestTask(fmt.Sprint(i + 1))
+		task.State, task.Message, task.UpdatedAt = row.state, row.message, int64(i+1)
+		task.PublishAttempted = i == 0
+		if err := r.db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := r.ReviewTasks()
+	if err != nil || len(rows) != 3 || rows[0].ID != "3" || rows[1].ID != "2" || rows[2].ID != "1" ||
+		!rows[2].PublishAttempted || rows[0].SourceID != "3" {
+		t.Fatalf("unexpected review list: %+v; %v", rows, err)
+	}
+}
+
 // TestAutomationDownloadHistoryAcrossRoutesAndMonths 验证同源记录和同哈希记录跨月跨目标排除，拒绝不会扣减新月份配额。
 func TestAutomationDownloadHistoryAcrossRoutesAndMonths(t *testing.T) {
 	r := automationTestRepo(t)

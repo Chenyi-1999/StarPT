@@ -8,11 +8,15 @@
             type="button"
             class="home-control"
             :disabled="downloaderBusy || trafficBusy"
-            @click="refreshDashboard"
+            @click="refreshAll"
           >
             <Refresh aria-hidden="true" />
             刷新数据
           </button>
+          <RouterLink to="/settings/layout" class="home-control">
+            <Grid aria-hidden="true" />
+            卡片布局
+          </RouterLink>
           <RouterLink to="/torrents" class="home-control home-control--primary">
             <Switch aria-hidden="true" />
             开始转种
@@ -73,6 +77,35 @@
             data-panel="tasks"
           />
           <HomeSpeedPanel v-else-if="panel === 'speed'" data-panel="speed" />
+
+          <template v-else-if="pluginPanels.get(panel)">
+            <DashboardPluginCard
+              v-if="pluginPanels.get(panel)?.enabled && pluginPanels.get(panel)?.definition"
+              v-bind="pluginPanels.get(panel)!.props!"
+              class="home-card home-panel"
+              :class="{ 'star-home__panel--wide': pluginPanels.get(panel)?.wide }"
+              :data-panel="panel"
+              :refresh-key="pluginRefresh"
+              :metrics="homeLayout.catalog.metrics"
+              :metrics-read-at="homeLayout.catalogReadAt"
+              :metrics-read-error="homeLayout.catalogError"
+            />
+            <section
+              v-else
+              class="home-card home-panel home-empty"
+              :class="{ 'star-home__panel--wide': pluginPanels.get(panel)?.wide }"
+              :data-panel="panel"
+            >
+              <h2>{{ pluginPanels.get(panel)?.title }}</h2>
+              <p>{{ pluginPanels.get(panel)?.unavailable }}</p>
+              <RouterLink
+                :to="{ path: '/plugins', query: { plugin: pluginPanels.get(panel)?.pluginId } }"
+                class="home-link"
+              >
+                查看插件
+              </RouterLink>
+            </section>
+          </template>
 
           <section
             v-else-if="panel === 'traffic'"
@@ -227,6 +260,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import axios from 'axios'
 import * as echarts from 'echarts'
+import DashboardPluginCard from '@/components/dashboard/DashboardPluginCard.vue'
 import HomeSpeedPanel from '@/components/HomeSpeedPanel.vue'
 import HomeTaskMonitor from '@/components/HomeTaskMonitor.vue'
 import { useHomeLayoutStore } from '@/stores/homeLayout'
@@ -298,6 +332,41 @@ const downloaderBusy = ref(true)
 const trafficBusy = ref(true)
 const downloaderError = ref(false)
 const trafficError = ref(false)
+const pluginRefresh = ref(0)
+const pluginPanels = computed(
+  () =>
+    new Map(
+      homeLayout.cards.map((instance) => {
+        const plugin = homeLayout.plugins.get(instance.plugin_id)
+        const definition = homeLayout.lookup(instance)
+        const props = definition && {
+          definition,
+          pluginId: instance.plugin_id,
+          instanceId: instance.id,
+          filters: instance.filters,
+        }
+        return [
+          instance.id,
+          {
+            definition,
+            props,
+            enabled: plugin?.enabled === true,
+            title: definition?.title ?? plugin?.name ?? instance.plugin_id,
+            pluginId: instance.plugin_id,
+            wide: instance.width === 'wide',
+            unavailable:
+              plugin?.enabled === false
+                ? '插件已停用，启用后继续显示此卡片。'
+                : homeLayout.catalogError
+                  ? '暂时无法读取卡片来源。'
+                  : homeLayout.catalogReadAt
+                    ? '当前插件未提供这张卡片。'
+                    : '正在读取卡片目录…',
+          },
+        ] as const
+      }),
+    ),
+)
 const chartHost = ref<HTMLElement | null>(null)
 
 function setChartHost(element: unknown) {
@@ -420,6 +489,12 @@ function refreshDashboard() {
   void loadTraffic()
 }
 
+function refreshAll() {
+  refreshDashboard()
+  void homeLayout.loadCatalog()
+  pluginRefresh.value++
+}
+
 function disposeChart() {
   chartObserver?.disconnect()
   chartObserver = undefined
@@ -505,7 +580,7 @@ onMounted(() => {
     .finally(() => {
       layoutReady.value = true
     })
-  refreshDashboard()
+  refreshAll()
   refreshTimer = window.setInterval(refreshDashboard, 30000)
 })
 

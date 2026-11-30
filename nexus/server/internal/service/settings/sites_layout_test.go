@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"testing"
 
@@ -28,12 +29,12 @@ func TestDashboardLayoutLegacySettings(t *testing.T) {
 	}
 	service := openDashboardLayoutTestConfig(t, path)
 
-	wantHome := DashboardLayoutSettings{2, []string{"tasks", "speed", "traffic", "downloaders"}, []string{}}
+	wantHome := DashboardLayoutSettings{Columns: 2, Order: []string{"tasks", "speed", "traffic", "downloaders", "automation"}, Hidden: []string{"automation"}, Cards: []DashboardCardLayout{defaultAutomationCard()}}
 	if got := service.GetHomeLayoutSettings(); !reflect.DeepEqual(got, wantHome) {
 		t.Fatalf("default home layout = %+v, want %+v", got, wantHome)
 	}
-	wantSites := DashboardLayoutSettings{1, []string{"local-scan", "summary", "site-chart", "group-chart", "site-stats", "group-stats"}, []string{}}
-	if got := service.GetSitesLayoutSettings(); !reflect.DeepEqual(got, wantSites) {
+	wantSites := DashboardLayoutSettings{Columns: 1, Order: []string{"local-scan", "summary", "site-chart", "group-chart", "site-stats", "group-stats"}, Hidden: []string{}}
+	if got := service.GetSitesLayoutSettings(); got.Columns != wantSites.Columns || !reflect.DeepEqual(got.Order, wantSites.Order) || !reflect.DeepEqual(got.Hidden, wantSites.Hidden) {
 		t.Fatalf("legacy sites layout = %+v, want %+v", got, wantSites)
 	}
 }
@@ -57,19 +58,19 @@ func TestDashboardLayoutPreservesAndClearsHiddenPanels(t *testing.T) {
 		}
 	}
 
-	save(DashboardLayoutSettings{1, []string{"site-stats", "site-stats", "unknown"}, []string{"local-scan", "unknown", "local-scan"}})
+	save(DashboardLayoutSettings{Columns: 1, Order: []string{"site-stats", "site-stats", "unknown"}, Hidden: []string{"local-scan", "unknown", "local-scan"}})
 	check(DashboardLayoutSettings{
-		1, []string{"site-stats", "summary", "site-chart", "group-chart", "group-stats", "local-scan"}, []string{"local-scan"},
+		Columns: 1, Order: []string{"site-stats", "summary", "site-chart", "group-chart", "group-stats", "local-scan"}, Hidden: []string{"local-scan"},
 	})
 
 	// 旧版写入缺少 hidden 时，已有的显示选择仍保留。
-	save(DashboardLayoutSettings{2, []string{"group-stats"}, nil})
+	save(DashboardLayoutSettings{Columns: 2, Order: []string{"group-stats"}})
 	expected := DashboardLayoutSettings{
-		2, []string{"group-stats", "summary", "site-chart", "group-chart", "site-stats", "local-scan"}, []string{"local-scan"},
+		Columns: 2, Order: []string{"group-stats", "summary", "site-chart", "group-chart", "site-stats", "local-scan"}, Hidden: []string{"local-scan"},
 	}
 	check(expected)
 
-	save(DashboardLayoutSettings{2, []string{"group-stats"}, []string{}})
+	save(DashboardLayoutSettings{Columns: 2, Order: []string{"group-stats"}, Hidden: []string{}})
 	expected.Hidden = []string{}
 	check(expected)
 }
@@ -83,8 +84,8 @@ func TestDashboardLayoutsSaveConcurrently(t *testing.T) {
 	}
 	service := openDashboardLayoutTestConfig(t, path)
 
-	home := DashboardLayoutSettings{1, []string{"downloaders", "tasks", "speed", "traffic"}, []string{"tasks", "speed"}}
-	sites := DashboardLayoutSettings{2, []string{"site-chart", "summary", "group-chart", "site-stats", "group-stats", "local-scan"}, []string{"site-chart", "group-stats"}}
+	home := DashboardLayoutSettings{Columns: 1, Order: []string{"downloaders", "tasks", "speed", "traffic", "automation"}, Hidden: []string{"tasks", "speed"}, Cards: []DashboardCardLayout{defaultAutomationCard()}}
+	sites := DashboardLayoutSettings{Columns: 2, Order: []string{"site-chart", "summary", "group-chart", "site-stats", "group-stats", "local-scan"}, Hidden: []string{"site-chart", "group-stats"}}
 	logs := map[string]any{"page_size": 100, "search_query": "fixture"}
 	updates := []func() error{
 		func() error { return service.SaveHomeLayoutSettings(home) },
@@ -130,5 +131,120 @@ func TestDashboardLayoutsSaveConcurrently(t *testing.T) {
 	}
 	if anonymous := nestedMap(cfg, "upload_settings")["anonymous_upload"]; anonymous != false {
 		t.Fatalf("unrelated upload setting changed: %v", anonymous)
+	}
+}
+
+func TestHomeLayoutDynamicCardsSurviveReloadAndLegacySave(t *testing.T) {
+	t.Setenv("AUTH_PASSWORD", "layout-test")
+	path := filepath.Join(t.TempDir(), "config.json")
+	service := openDashboardLayoutTestConfig(t, path)
+	first := DashboardCardLayout{
+		ID: "pc-downloader-a", PluginID: "downloader-summary", CardID: "inventory", Width: "wide",
+		Filters: map[string]any{
+			"downloader_id": "qb-a", "category": "Movies", "dimension": "category",
+			"rings": []string{"downloading", "review"}, "unknown": "ignored",
+		},
+	}
+	second := DashboardCardLayout{
+		ID: "pc-downloader-b", PluginID: "downloader-summary", CardID: "inventory", Width: "normal",
+		Filters: map[string]any{"downloader_id": "qb-b", "status": "stalledDL", "rings": []string{}},
+	}
+	wantFirst := first
+	wantFirst.Filters = map[string]any{
+		"downloader_id": "qb-a", "category": "Movies", "dimension": "category", "rings": []string{"downloading", "review"},
+	}
+	want := []DashboardCardLayout{wantFirst, second, defaultAutomationCard()}
+	order := []string{first.ID, "tasks", second.ID, "speed", "traffic", "downloaders", "automation"}
+	hidden := []string{second.ID}
+	if err := service.SaveHomeLayoutSettings(DashboardLayoutSettings{
+		Columns: 2, Order: order, Hidden: hidden, Cards: []DashboardCardLayout{first, second},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := openDashboardLayoutTestConfig(t, path)
+	got := reloaded.GetHomeLayoutSettings()
+	if !reflect.DeepEqual(got.Cards, want) {
+		t.Fatalf("reloaded cards = %#v, want %#v", got.Cards, want)
+	}
+	if !reflect.DeepEqual(got.Order, order) || !reflect.DeepEqual(got.Hidden, hidden) {
+		t.Fatalf("reloaded dynamic layout order/hidden = %v/%v, want %v/%v", got.Order, got.Hidden, order, hidden)
+	}
+
+	// A request from an older browser omits cards, so its save must retain plugin cards and placement.
+	legacyOrder := []string{"downloaders", "tasks", "speed", "traffic", "automation"}
+	if err := reloaded.SaveHomeLayoutSettings(DashboardLayoutSettings{Columns: 1, Order: legacyOrder}); err != nil {
+		t.Fatal(err)
+	}
+	legacyService := openDashboardLayoutTestConfig(t, path)
+	afterLegacySave := legacyService.GetHomeLayoutSettings()
+	if !reflect.DeepEqual(afterLegacySave.Cards, want) {
+		t.Fatalf("legacy save lost plugin instances: %#v", afterLegacySave.Cards)
+	}
+	wantOrder := []string{"downloaders", first.ID, "tasks", second.ID, "speed", "traffic", "automation"}
+	if !reflect.DeepEqual(afterLegacySave.Order, wantOrder) || !reflect.DeepEqual(afterLegacySave.Hidden, hidden) {
+		t.Fatalf("legacy save layout order/hidden = %v/%v, want %v/%v", afterLegacySave.Order, afterLegacySave.Hidden, wantOrder, hidden)
+	}
+
+	// Explicitly sending the card list removes the custom instance and its layout state.
+	if err := legacyService.SaveHomeLayoutSettings(DashboardLayoutSettings{
+		Columns: 1, Order: []string{"downloaders", "tasks", second.ID, "speed", "traffic", "automation"},
+		Hidden: hidden, Cards: []DashboardCardLayout{second},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	removed := openDashboardLayoutTestConfig(t, path).GetHomeLayoutSettings()
+	if len(removed.Cards) != 2 || slices.Contains(removed.Order, first.ID) || slices.Contains(removed.Hidden, first.ID) {
+		t.Fatalf("explicit removal retained stale instance state: %+v", removed)
+	}
+}
+
+func TestHomeLayoutRejectsInvalidDynamicCards(t *testing.T) {
+	t.Setenv("AUTH_PASSWORD", "layout-test")
+	service := openDashboardLayoutTestConfig(t, filepath.Join(t.TempDir(), "config.json"))
+	invalid := []DashboardCardLayout{
+		{ID: "unscoped", PluginID: "other", CardID: "inventory", Width: "normal"},
+		{ID: "pc-bad", PluginID: "other", CardID: "inventory", Width: "full"},
+		{ID: "pc-bad", PluginID: "other", CardID: "inventory", Width: "normal", Filters: map[string]any{"rings": []string{"publishing", "unknown"}}},
+		{ID: "pc-bad", PluginID: "tjupt-rss", CardID: "overview", Width: "normal", Filters: map[string]any{"tjupt_sections": []any{}}},
+		{ID: "pc-bad", PluginID: "tjupt-rss", CardID: "overview", Width: "normal", Filters: map[string]any{"tjupt_sections": []any{"capacity", "unknown"}}},
+		{ID: "pc-bad", PluginID: "tjupt-rss", CardID: "overview", Width: "normal", Filters: map[string]any{"tjupt_sections": []any{"capacity", 1}}},
+		{ID: "automation", PluginID: "other", CardID: "overview", Width: "normal"},
+	}
+	for _, card := range invalid {
+		if err := service.SaveHomeLayoutSettings(DashboardLayoutSettings{
+			Columns: 2, Order: []string{"automation"}, Cards: []DashboardCardLayout{card},
+		}); err == nil {
+			t.Fatalf("invalid card was accepted: %+v", card)
+		}
+	}
+}
+
+func TestHomeLayoutTjuptSectionsPersistPerInstance(t *testing.T) {
+	t.Setenv("AUTH_PASSWORD", "layout-test")
+	path := filepath.Join(t.TempDir(), "config.json")
+	service := openDashboardLayoutTestConfig(t, path)
+	selected := DashboardCardLayout{
+		ID: "pc-tjupt-selected", PluginID: "tjupt-rss", CardID: "overview", Width: "normal",
+		Filters: map[string]any{"tjupt_sections": []any{"recent", "capacity", "recent"}},
+	}
+	legacy := DashboardCardLayout{
+		ID: "pc-tjupt-default", PluginID: "tjupt-rss", CardID: "overview", Width: "normal",
+	}
+	err := service.SaveHomeLayoutSettings(DashboardLayoutSettings{
+		Columns: 2, Order: []string{selected.ID, legacy.ID}, Cards: []DashboardCardLayout{selected, legacy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded := openDashboardLayoutTestConfig(t, path).GetHomeLayoutSettings()
+	if len(reloaded.Cards) != 3 {
+		t.Fatalf("unexpected reloaded cards: %#v", reloaded.Cards)
+	}
+	if got := reloaded.Cards[0].Filters["tjupt_sections"]; !reflect.DeepEqual(got, []string{"recent", "capacity"}) {
+		t.Fatalf("reloaded selection = %#v", got)
+	}
+	if _, exists := reloaded.Cards[1].Filters["tjupt_sections"]; exists {
+		t.Fatalf("legacy card selection was overwritten: %#v", reloaded.Cards[1])
 	}
 }

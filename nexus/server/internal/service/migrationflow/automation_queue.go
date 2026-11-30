@@ -139,7 +139,7 @@ func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTas
 	if _, err = s.automationSeedForPublish(task, snapshot); err != nil {
 		return err
 	}
-	if !task.DownloadAttempted {
+	if !task.DownloadAttempted && task.SourceTaskID == "" {
 		return errors.New("未确认本任务发起下载，已停止自动发布")
 	}
 	if err = a.checkTaskDownloadHistory(context.Background(), task); err != nil {

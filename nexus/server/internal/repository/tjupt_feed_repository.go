@@ -222,6 +222,25 @@ func (r *TjuptFeedRepository) LiveTasks(ctx context.Context, scope string) ([]Tj
 	return rows, err
 }
 
+// TjuptFeedInventory 汇总选定下载器台账中的占用和待确认操作。
+type TjuptFeedInventory struct {
+	Managed   int64 `json:"managed"`
+	UsedBytes int64 `json:"used_bytes"`
+	Pending   int64 `json:"pending"`
+}
+
+// Inventory 只读取仍占容量的台账行，不查询下载器，也不返回任务身份。
+func (r *TjuptFeedRepository) Inventory(ctx context.Context, scope string) (TjuptFeedInventory, error) {
+	var result TjuptFeedInventory
+	pending := []string{TjuptFeedAdding, TjuptFeedResuming, TjuptFeedRemoving}
+	err := r.db.WithContext(ctx).Model(&TjuptFeedTask{}).
+		Where("scope = ? AND state <> ?", scope, TjuptFeedGone).
+		Select("COUNT(*) AS managed, COALESCE(SUM(size_bytes), 0) AS used_bytes, "+
+			"COALESCE(SUM(CASE WHEN state IN ? THEN 1 ELSE 0 END), 0) AS pending", pending).
+		Scan(&result).Error
+	return result, err
+}
+
 // GoneTagMarkers 只读取当前下载器范围内仍有待核对标记的归档任务。
 func (r *TjuptFeedRepository) GoneTagMarkers(ctx context.Context, scope string, limit int) ([]TjuptFeedTask, error) {
 	var rows []TjuptFeedTask

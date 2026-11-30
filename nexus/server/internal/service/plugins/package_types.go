@@ -49,14 +49,15 @@ type Action struct {
 }
 
 type PackageManifest struct {
-	SchemaVersion int      `json:"schema_version"`
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Version       string   `json:"version"`
-	Description   string   `json:"description,omitempty"`
-	Fields        []Field  `json:"fields"`
-	Actions       []Action `json:"actions"`
-	Capabilities  []string `json:"capabilities"`
+	SchemaVersion  int             `json:"schema_version"`
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Version        string          `json:"version"`
+	Description    string          `json:"description,omitempty"`
+	Fields         []Field         `json:"fields"`
+	Actions        []Action        `json:"actions"`
+	Capabilities   []string        `json:"capabilities"`
+	DashboardCards []DashboardCard `json:"dashboard_cards,omitempty"`
 }
 
 type PackageInfo struct {
@@ -109,12 +110,13 @@ func normalizeManifest(m *PackageManifest, id string) error {
 		len(m.Actions) == 0 || len(m.Actions) > 12 {
 		return errors.New("清单版本、ID（须等于 ZIP 文件名）、名称、字段或操作无效")
 	}
+	allowInventory := id == DownloaderInventoryPluginID && slices.Contains(m.Capabilities, DownloaderInventoryCapability)
 	if id == TjuptFeedPluginID {
 		if len(m.Capabilities) != 1 || m.Capabilities[0] != TjuptFeedCapability ||
 			len(m.Fields) != 0 || len(m.Actions) != len(tjuptFeedActions) {
 			return errors.New("北洋园插件须声明专用宿主能力和全部固定操作，配置由宿主保存")
 		}
-	} else if id == DownloaderInventoryPluginID && slices.Contains(m.Capabilities, DownloaderInventoryCapability) {
+	} else if allowInventory {
 		if len(m.Capabilities) != 2 || !slices.Contains(m.Capabilities, DownloaderSummaryCapability) {
 			return errors.New("下载器统计包须声明统计面板及兼容统计能力")
 		}
@@ -165,7 +167,7 @@ func normalizeManifest(m *PackageManifest, id string) error {
 		}
 		field.Default = value
 	}
-	return nil
+	return normalizeDashboardCards(m.DashboardCards, allowInventory)
 }
 
 func normalizeSetting(field Field, value any) (any, bool) {

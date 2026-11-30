@@ -42,7 +42,7 @@ func (r *AutomationRepository) BatchRuns() ([]AutomationRun, error) {
 // ReservedForCurrentBatch 恢复扫描中断前已持久预留的任务数，已结束批次以累计已选数为界。
 func (r *AutomationRepository) ReservedForCurrentBatch(run AutomationRun) (int, error) {
 	var total int64
-	err := r.db.Model(&AutomationTask{}).Where("run_id = ? AND month = ? AND batch_check = ?", run.ID, run.Month, true).Count(&total).Error
+	err := r.db.Model(&AutomationTask{}).Where("run_id = ? AND month = ? AND batch_check = ? AND COALESCE(source_task_id, '') = ''", run.ID, run.Month, true).Count(&total).Error
 	return max(0, int(total)-run.Selected), err
 }
 
@@ -97,7 +97,7 @@ func (r *AutomationRepository) ClaimBatchTasks(tasks []AutomationTask, token str
 	runID := tasks[0].RunID
 	ids := make([]string, 0, len(tasks))
 	for _, task := range tasks {
-		if task.RunID != runID || task.Month != tasks[0].Month || task.Source != tasks[0].Source || task.Target != tasks[0].Target {
+		if task.RunID != runID || task.Month != tasks[0].Month || task.Source != tasks[0].Source {
 			return nil, ErrAutomationFence
 		}
 		ids = append(ids, task.ID)
@@ -131,8 +131,8 @@ func (r *AutomationRepository) ClaimBatchTasks(tasks []AutomationTask, token str
 			return ErrAutomationFence
 		}
 		res = tx.Model(&AutomationTask{}).
-			Where("id IN ? AND run_id = ? AND month = ? AND source = ? AND target = ? AND batch_check = ? AND state = ? AND download_attempted = ? AND publish_attempted = ? AND queue_id IS NULL",
-				ids, runID, run.Month, tasks[0].Source, tasks[0].Target, true, AutomationStateWaitingBatch, true, false).
+			Where("id IN ? AND run_id = ? AND month = ? AND source = ? AND batch_check = ? AND state = ? AND (download_attempted = ? OR COALESCE(source_task_id, '') <> '') AND publish_attempted = ? AND queue_id IS NULL",
+				ids, runID, run.Month, tasks[0].Source, true, AutomationStateWaitingBatch, true, false).
 			Where("lease_until <= ? AND (batch_retry_at IS NULL OR batch_retry_at <= ?)", now.UnixMilli(), now.UnixMilli()).
 			Updates(map[string]any{"lease_token": token, "lease_until": now.Add(15 * time.Minute).UnixMilli()})
 		if res.Error != nil {
@@ -170,7 +170,7 @@ func (r *AutomationRepository) ResolveBatchTask(task AutomationTask, duplicate *
 		values["batch_duplicate"] = false
 	}
 	res := r.db.Model(&AutomationTask{}).
-		Where("id = ? AND run_id = ? AND info_hash = ? AND batch_check = ? AND state = ? AND lease_token = ? AND lease_until > ? AND download_attempted = ? AND publish_attempted = ? AND queue_id IS NULL",
+		Where("id = ? AND run_id = ? AND info_hash = ? AND batch_check = ? AND state = ? AND lease_token = ? AND lease_until > ? AND (download_attempted = ? OR COALESCE(source_task_id, '') <> '') AND publish_attempted = ? AND queue_id IS NULL",
 			task.ID, task.RunID, task.InfoHash, true, AutomationStateWaitingBatch, task.LeaseToken, now.UnixMilli(), true, false).
 		Where("EXISTS (?)", automationPluginEnabledQuery(r.db)).
 		Updates(values)

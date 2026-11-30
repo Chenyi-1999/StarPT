@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRight, Box, Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, Box, Grid, Refresh } from '@element-plus/icons-vue'
 import DownloaderInventoryPanel from '../components/plugins/DownloaderInventoryPanel.vue'
 import TjuptRssPanel from '../components/plugins/TjuptRssPanel.vue'
 import WasmPluginPanel from '../components/plugins/WasmPluginPanel.vue'
@@ -22,9 +22,13 @@ const tjuptPackageError = ref('')
 const error = ref('')
 const notice = ref('')
 const current = computed(
-  () => catalog.value.items.find((plugin) => plugin.id === route.query.plugin) ?? catalog.value.items[0],
+  () =>
+    catalog.value.items.find((plugin) => plugin.id === route.query.plugin) ??
+    catalog.value.items[0],
 )
-const busy = computed(() => Boolean(loading.value) || panelBusy.value || automationBusy.value || tjuptPackageBusy.value)
+const busy = computed(
+  () => Boolean(loading.value) || panelBusy.value || automationBusy.value || tjuptPackageBusy.value,
+)
 
 function selectPlugin(id: string) {
   void router.push({ name: 'plugins', query: { ...route.query, plugin: id } })
@@ -96,7 +100,9 @@ async function load(refresh = false) {
   }
 }
 
-onMounted(() => void load())
+onMounted(() => {
+  void load()
+})
 </script>
 
 <template>
@@ -105,13 +111,23 @@ onMounted(() => void load())
       <div>
         <h1 id="plugins-heading">插件</h1>
         <p class="plugin-install-hint">
-          将插件 ZIP 或 JSON 放到 StarPT 数据目录下的 <code>plugins/</code>（容器内 <code>/app/data/plugins/</code>），再点击「刷新插件」。
+          将插件 ZIP 或 JSON 放到 StarPT 数据目录下的 <code>plugins/</code>（容器内
+          <code>/app/data/plugins/</code>），再点击「刷新插件」。
         </p>
       </div>
-      <button class="plugin-refresh" type="button" :disabled="busy" @click="load(true)">
-        <Refresh class="plugin-icon" aria-hidden="true" />
-        {{ loading === 'refresh' ? '正在刷新…' : '刷新插件' }}
-      </button>
+      <div class="plugin-heading-actions">
+        <button class="plugin-heading-control" type="button" :disabled="busy" @click="load(true)">
+          <Refresh class="plugin-icon" aria-hidden="true" />
+          {{ loading === 'refresh' ? '正在刷新…' : '刷新插件' }}
+        </button>
+        <RouterLink
+          :to="{ name: 'settings-layout', hash: '#plugin-task-cards' }"
+          class="plugin-heading-control"
+        >
+          <Grid class="plugin-icon" aria-hidden="true" />
+          管理插件任务卡
+        </RouterLink>
+      </div>
     </header>
 
     <p v-if="error" class="plugin-message plugin-error" role="alert">{{ error }}</p>
@@ -183,10 +199,17 @@ onMounted(() => void load())
           <p v-if="current.enabled === false" class="plugin-description" role="status">
             自动转种已暂停。仍可预览候选、查看历史和核对已提交的任务。
           </p>
-          <AutomationSettings class="automation-settings" :plugin-enabled="current.enabled !== false" />
+          <AutomationSettings
+            class="automation-settings"
+            :plugin-enabled="current.enabled !== false"
+          />
         </template>
         <DownloaderInventoryPanel
-          v-else-if="current.id === 'downloader-summary' && current.kind === 'wasm' && current.capabilities?.includes('downloader.inventory')"
+          v-else-if="
+            current.id === 'downloader-summary' &&
+            current.kind === 'wasm' &&
+            current.capabilities?.includes('downloader.inventory')
+          "
           :plugin="current"
           :refreshing="Boolean(loading)"
           @updated="updatePlugin"
@@ -251,43 +274,91 @@ onMounted(() => void load())
   gap: 16px;
 }
 
-.plugin-heading { margin-bottom: 24px; }
-.plugin-heading h1, .plugin-content h2, .plugin-empty h2 { margin: 0; letter-spacing: -0.035em; }
-.plugin-heading h1 { font-size: clamp(28px, 4vw, 40px); line-height: 1.14; }
-.plugin-install-hint, .plugin-description, .plugin-block p, .plugin-block small {
+.plugin-heading {
+  margin-bottom: 24px;
+}
+.plugin-heading h1,
+.plugin-content h2,
+.plugin-empty h2 {
+  margin: 0;
+  letter-spacing: -0.035em;
+}
+.plugin-heading h1 {
+  font-size: clamp(28px, 4vw, 40px);
+  line-height: 1.14;
+}
+.plugin-install-hint,
+.plugin-description,
+.plugin-block p,
+.plugin-block small {
   color: var(--star-muted, #a8b3cf);
   margin: 6px 0 0;
   line-height: 1.55;
 }
-.plugin-install-hint { font-size: 0.875rem; }
+.plugin-install-hint {
+  font-size: 0.875rem;
+}
 
-.plugin-refresh {
+.plugin-heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plugin-heading-control {
   display: inline-flex;
   min-height: 42px;
   align-items: center;
   gap: 8px;
-  padding: 8px 15px;
+  padding: 8px 12px;
   border: 1px solid var(--star-border, #293553);
   border-radius: 10px;
   background: var(--star-surface, #12182b);
   color: var(--star-accent, #b8a4ff);
   font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.4;
   font-weight: 600;
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
 }
 
-.plugin-refresh:disabled { opacity: 0.68; cursor: wait; }
-.plugin-icon, .plugin-chev { width: 18px; height: 18px; flex: 0 0 auto; }
-.plugin-chev { width: 15px; height: 15px; }
-.plugin-layout { display: grid; grid-template-columns: clamp(160px, 22%, 226px) minmax(0, 1fr); gap: 16px; }
-.plugin-list, .plugin-content, .plugin-empty {
+.plugin-heading-control:hover:not(:disabled) {
+  background: var(--star-accent-soft);
+}
+
+.plugin-heading-control:disabled {
+  opacity: 0.68;
+  cursor: wait;
+}
+.plugin-icon,
+.plugin-chev {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+}
+.plugin-chev {
+  width: 15px;
+  height: 15px;
+}
+.plugin-layout {
+  display: grid;
+  grid-template-columns: clamp(160px, 22%, 226px) minmax(0, 1fr);
+  gap: 16px;
+}
+.plugin-list,
+.plugin-content,
+.plugin-empty {
   border: 1px solid var(--star-border, #293553);
   border-radius: 16px;
   background: var(--star-surface, #12182b);
   box-shadow: 0 14px 38px rgb(0 0 0 / 12%);
 }
-.plugin-list { padding: 8px; align-self: start; }
+.plugin-list {
+  padding: 8px;
+  align-self: start;
+}
 .plugin-list button {
   appearance: none;
   border: 0;
@@ -304,16 +375,37 @@ onMounted(() => void load())
   font: inherit;
   cursor: pointer;
 }
-.plugin-list button span { flex: 1; overflow-wrap: anywhere; }
-.plugin-list button[aria-current='page'], .plugin-list button:hover {
+.plugin-list button span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.plugin-list button[aria-current='page'],
+.plugin-list button:hover {
   background: var(--star-accent-soft, #251e42);
   color: var(--star-accent, #b8a4ff);
 }
-.plugin-list button:disabled { opacity: 0.72; cursor: wait; }
-.plugin-content { min-width: 0; padding: clamp(16px, 3vw, 28px); }
-.plugin-content h2, .plugin-block { overflow-wrap: anywhere; }
-.plugin-version { color: var(--star-muted, #a8b3cf); font-size: 0.82rem; }
-.plugin-blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 10px; margin-top: 20px; }
+.plugin-list button:disabled {
+  opacity: 0.72;
+  cursor: wait;
+}
+.plugin-content {
+  min-width: 0;
+  padding: clamp(16px, 3vw, 28px);
+}
+.plugin-content h2,
+.plugin-block {
+  overflow-wrap: anywhere;
+}
+.plugin-version {
+  color: var(--star-muted, #a8b3cf);
+  font-size: 0.82rem;
+}
+.plugin-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 10px;
+  margin-top: 20px;
+}
 .plugin-block {
   min-width: 0;
   border: 1px solid var(--star-border, #293553);
@@ -321,29 +413,87 @@ onMounted(() => void load())
   padding: 14px;
   background: var(--star-surface-muted, #17203a);
 }
-.plugin-block h3 { margin: 0; font-size: 0.9rem; }
-.plugin-block a { display: flex; gap: 10px; justify-content: space-between; align-items: center; text-decoration: none; color: inherit; min-height: 28px; }
-.plugin-block a:hover strong { color: var(--star-accent-hover, #d4c8ff); }
-.plugin-block small { display: block; }
-.plugin-block .plugin-metric { font-size: 1.55rem; font-weight: 650; color: var(--star-ink, #f4f3fb); }
-.plugin-empty { padding: clamp(36px, 8vw, 90px) 18px; text-align: center; }
-.plugin-empty-icon { width: 35px; height: 35px; margin-bottom: 10px; color: var(--star-accent, #b8a4ff); }
-.plugin-empty h2 { font-size: 1.15rem; }
-.plugin-message { margin-top: 13px; padding: 12px 15px; overflow-wrap: anywhere; }
-.plugin-warning { margin-bottom: 16px; }
-.automation-state { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 16px; color: var(--star-muted); }
-.automation-state__active { color: var(--star-accent); }
-.automation-settings { margin-top: 18px; }
-.plugin-warning, .plugin-error {
+.plugin-block h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+.plugin-block a {
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+  text-decoration: none;
+  color: inherit;
+  min-height: 28px;
+}
+.plugin-block a:hover strong {
+  color: var(--star-accent-hover, #d4c8ff);
+}
+.plugin-block small {
+  display: block;
+}
+.plugin-block .plugin-metric {
+  font-size: 1.55rem;
+  font-weight: 650;
+  color: var(--star-ink, #f4f3fb);
+}
+.plugin-empty {
+  padding: clamp(36px, 8vw, 90px) 18px;
+  text-align: center;
+}
+.plugin-empty-icon {
+  width: 35px;
+  height: 35px;
+  margin-bottom: 10px;
+  color: var(--star-accent, #b8a4ff);
+}
+.plugin-empty h2 {
+  font-size: 1.15rem;
+}
+.plugin-message {
+  margin-top: 13px;
+  padding: 12px 15px;
+  overflow-wrap: anywhere;
+}
+.plugin-warning {
+  margin-bottom: 16px;
+}
+.automation-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 16px;
+  color: var(--star-muted);
+}
+.automation-state__active {
+  color: var(--star-accent);
+}
+.automation-settings {
+  margin-top: 18px;
+}
+.plugin-warning,
+.plugin-error {
   border: 1px solid rgb(255 198 98 / 26%);
   color: var(--star-warning-ink, #ffd27a);
   background: var(--star-warning-soft, #302719);
 }
-:where(button, a):focus-visible { outline: 2px solid var(--star-accent, #b8a4ff); outline-offset: 2px; }
+:where(button, a):focus-visible {
+  outline: 2px solid var(--star-accent, #b8a4ff);
+  outline-offset: 2px;
+}
 
 @media (max-width: 780px) {
-  .plugin-layout { grid-template-columns: minmax(0, 1fr); }
-  .plugin-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .plugin-heading { align-items: flex-start; }
+  .plugin-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .plugin-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .plugin-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
 }
 </style>

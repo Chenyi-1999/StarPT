@@ -1414,10 +1414,13 @@ func qbTorrentMultipart(data []byte, name string, fields map[string]string) (*by
 	return body, writer.FormDataContentType(), nil
 }
 
-func automationAdd(c *qbClient, data []byte, name, path string, paused bool, ownershipTag string) error {
-	fields := map[string]string{"savepath": path, "paused": strconv.FormatBool(paused), "stopped": strconv.FormatBool(paused), "skip_checking": "false", "autoTMM": "false"}
-	if ownershipTag != "" {
-		fields["tags"] = ownershipTag
+func automationAdd(c *qbClient, data []byte, name, path string, options AddTorrentOptions) error {
+	fields := map[string]string{"savepath": path, "paused": strconv.FormatBool(options.Paused), "stopped": strconv.FormatBool(options.Paused), "skip_checking": "false", "autoTMM": "false"}
+	if tags := compactStrings(options.Tags); len(tags) > 0 {
+		fields["tags"] = strings.Join(tags, ",")
+	}
+	if category := strings.TrimSpace(options.Category); category != "" {
+		fields["category"] = category
 	}
 	body, contentType, err := qbTorrentMultipart(data, name, fields)
 	if err != nil {
@@ -1451,7 +1454,7 @@ func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHa
 		return ErrAutomationSourceExists
 	}
 	taskID, _ := strings.CutSuffix(filepath.Base(fileName), ".torrent")
-	return automationAdd(c, data, fileName, savePath, false, automationSourceOwnershipTag(taskID))
+	return automationAdd(c, data, fileName, savePath, AddTorrentOptions{Tags: []string{automationSourceOwnershipTag(taskID)}})
 }
 
 // ErrAutomationSourceExists 表示准备提交前发现源种已存在，未向下载器提交添加请求。
@@ -1475,8 +1478,8 @@ func (d Downloader) Trackers(hash string) ([]AutomationTracker, error) {
 }
 
 // EnsureTargetSeeding 只对已验证目标种子添加Tracker/补种；不执行站点上传。
-// 新种暂停加入后完整校验；后续调用等待校验结束再恢复。网络错误保留上层发布证据。
-func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expectedHash string) error {
+// 新种按指定标签和分类暂停加入并完整校验；后续调用等待校验结束再恢复。网络错误保留上层发布证据。
+func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expectedHash string, options AddTorrentOptions) error {
 	if err := automationValidate(data, expectedHash); err != nil {
 		return err
 	}
@@ -1492,7 +1495,8 @@ func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expecte
 		return errors.New("目标hash位于其他保存目录，禁止修改现有任务")
 	}
 	if !status.Found {
-		if err = automationAdd(c, data, fileName, savePath, true, ""); err != nil {
+		options.Paused = true
+		if err = automationAdd(c, data, fileName, savePath, options); err != nil {
 			return err
 		}
 		_, err = c.PostForm("torrents/recheck", url.Values{"hashes": {expectedHash}})

@@ -35,6 +35,11 @@ type Settings struct {
 	TargetSite           string  `json:"target_site"`
 	DownloaderID         string  `json:"downloader_id"`
 	SavePath             string  `json:"save_path"`
+	TargetTags           string  `json:"target_tags"`
+	TargetCategory       string  `json:"target_category"`
+	TargetSavePath       string  `json:"target_save_path"`
+
+	TargetSites []string `json:"target_sites"`
 }
 
 // Candidate 为只读扫描结果；种子字节只在内存处理，不向 API 导出。
@@ -56,6 +61,25 @@ type Candidate struct {
 	Reasons              []string `json:"reasons"`
 	Torrent              []byte   `json:"-"`
 	DetailURL            string   `json:"detail_url,omitempty"`
+
+	Targets []TargetCheck `json:"targets,omitempty"`
+}
+
+// TargetCheck 记录同一源资源对单个目标站的独立只读检查结果。
+type TargetCheck struct {
+	Site      string   `json:"site"`
+	Eligible  bool     `json:"eligible"`
+	Reasons   []string `json:"reasons"`
+	Pending   bool     `json:"pending,omitempty"`
+	Duplicate bool     `json:"duplicate,omitempty"`
+}
+
+// TargetIDs 返回按配置顺序排列的目标站，并兼容旧的单目标配置。
+func (s Settings) TargetIDs() []string {
+	if s.TargetSites != nil {
+		return s.TargetSites
+	}
+	return []string{s.TargetSite}
 }
 
 // Defaults 返回关闭执行和调度的首装配置。
@@ -71,6 +95,7 @@ func DecodeSettings(raw string) (Settings, error) {
 			return v, err
 		}
 	}
+	v.normalizeTargets()
 	return v, Validate(v)
 }
 
@@ -88,6 +113,11 @@ func MergeSettings(current Settings, patch map[string]any) (Settings, error) {
 		}
 		all[key] = val
 	}
+	if _, legacy := patch["target_site"]; legacy {
+		if _, multi := patch["target_sites"]; !multi {
+			all["target_sites"] = nil
+		}
+	}
 	data, err := json.Marshal(all)
 	if err != nil {
 		return current, err
@@ -96,11 +126,29 @@ func MergeSettings(current Settings, patch map[string]any) (Settings, error) {
 	if err = json.Unmarshal(data, &next); err != nil {
 		return current, errors.New("自动化设置类型错误")
 	}
+	next.TargetTags = strings.TrimSpace(next.TargetTags)
+	next.TargetCategory = strings.TrimSpace(next.TargetCategory)
+	next.TargetSavePath = strings.TrimSpace(next.TargetSavePath)
+	next.normalizeTargets()
 	return next, Validate(next)
+}
+
+func (s *Settings) normalizeTargets() {
+	s.SourceSite = strings.TrimSpace(s.SourceSite)
+	s.TargetSite = strings.TrimSpace(s.TargetSite)
+	for i := range s.TargetSites {
+		s.TargetSites[i] = strings.TrimSpace(s.TargetSites[i])
+	}
+	if len(s.TargetSites) > 0 {
+		s.TargetSite = s.TargetSites[0]
+	}
 }
 
 // Validate 拒绝会破坏配额、调度或路径约束的配置。
 func Validate(s Settings) error {
+	if strings.ContainsAny(s.TargetTags+s.TargetCategory+s.TargetSavePath, "\x00\r\n") {
+		return errors.New("目标做种设置不能包含换行或空字符")
+	}
 	if s.MonthlyLimit < 1 || s.MonthlyLimit > 100 || s.MinSeeders < 0 || s.MinSeeders > 100000 || s.MinLeechers < 0 || s.MinLeechers > 100000 {
 		return errors.New("月度次数需为 1–100，做种数不可为负")
 	}
@@ -137,8 +185,23 @@ func Validate(s Settings) error {
 	if _, err := time.Parse("15:04", s.ScheduleTime); err != nil {
 		return errors.New("调度时间应为 HH:mm")
 	}
-	if strings.TrimSpace(s.SourceSite) == "" || strings.TrimSpace(s.TargetSite) == "" || s.SourceSite == s.TargetSite {
+	targets := s.TargetIDs()
+	if len(targets) == 0 || len(targets) > 5 {
+		return errors.New("请选择 1–5 个目标站")
+	}
+	if strings.TrimSpace(s.SourceSite) == "" {
 		return errors.New("请选择不同的源站和目标站")
+	}
+	seen := map[string]bool{strings.ToLower(strings.TrimSpace(s.SourceSite)): true}
+	for _, target := range targets {
+		key := strings.ToLower(strings.TrimSpace(target))
+		if key == "" || seen[key] {
+			return errors.New("目标站不能重复，也不能与源站相同")
+		}
+		seen[key] = true
+	}
+	if len(targets) > 1 && s.DuplicateAction != "keep" {
+		return errors.New("多目标同时转种时，重复处理请选择保留下载")
 	}
 	if s.Enabled && (strings.TrimSpace(s.DownloaderID) == "" || strings.TrimSpace(s.SavePath) == "") {
 		return errors.New("启用前需选择原生下载器与保存目录")

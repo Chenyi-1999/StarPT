@@ -235,7 +235,7 @@ func (f *automationFakeDownloader) AddSourceTorrent([]byte, string, string, stri
 	f.adds++
 	return nil
 }
-func (f *automationFakeDownloader) EnsureTargetSeeding([]byte, string, string, string) error {
+func (f *automationFakeDownloader) EnsureTargetSeeding([]byte, string, string, string, downloaderclient.AddTorrentOptions) error {
 	f.calls++
 	return nil
 }

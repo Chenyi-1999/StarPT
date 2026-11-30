@@ -299,6 +299,20 @@ func (m *PackageManager) info(pkg *installedPackage) PackageInfo {
 	}
 	manifest.Actions = slices.Clone(manifest.Actions)
 	manifest.Capabilities = append([]string{}, manifest.Capabilities...)
+	manifest.DashboardCards = cloneDashboardCards(manifest.DashboardCards)
+	if len(manifest.DashboardCards) == 0 && manifest.ID == DownloaderInventoryPluginID &&
+		slices.Contains(manifest.Capabilities, DownloaderInventoryCapability) {
+		manifest.DashboardCards = []DashboardCard{{
+			ID: "inventory", Version: 1, Title: "下载器统计", Source: DashboardSourceInventory, Width: "normal",
+			Target: DashboardTargetPlugin, Filters: DashboardFilters(DashboardSourceInventory),
+		}}
+	} else if len(manifest.DashboardCards) == 0 && manifest.ID == TjuptFeedPluginID &&
+		slices.Contains(manifest.Capabilities, TjuptFeedCapability) {
+		manifest.DashboardCards = []DashboardCard{{
+			ID: "overview", Version: 1, Title: "北洋园刷流", Source: DashboardSourceTjuptFeed, Width: "normal",
+			Target: DashboardTargetPlugin, Filters: DashboardFilters(DashboardSourceTjuptFeed),
+		}}
+	}
 	preference, saved := m.preferences[manifest.ID]
 	return PackageInfo{
 		PackageManifest: manifest,

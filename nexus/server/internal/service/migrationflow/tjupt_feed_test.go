@@ -307,6 +307,61 @@ func TestTjuptFeedSettingsArePersistentMaskedAndDefaultOff(t *testing.T) {
 	}
 }
 
+func TestTjuptFeedViewInventoryUsesSelectedLedgerScope(t *testing.T) {
+	ctx := context.Background()
+	db, plugin, dir := newTjuptFeedTest(t)
+	feed, err := NewTjuptFeed(db, plugin, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	feed.connect = func(downloaderclient.Downloader, func() error) tjuptFeedDownloader {
+		t.Fatal("read-only inventory must not open a downloader connection")
+		return nil
+	}
+	if view, err := feed.View(ctx); err != nil || view.Inventory != nil {
+		t.Fatalf("unconfigured inventory should be omitted: %+v, %v", view.Inventory, err)
+	}
+	configureTjuptFeedTest(t, feed)
+	empty := repository.TjuptFeedInventory{}
+	if view, err := feed.View(ctx); err != nil || view.Inventory == nil || *view.Inventory != empty {
+		t.Fatalf("configured empty inventory should return zeroes: %+v, %v", view.Inventory, err)
+	}
+	scope, err := tjuptFeedTestScope(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := []repository.TjuptFeedTask{
+		{Hash: strings.Repeat("a", 40), SourceID: "101", Scope: scope, State: repository.TjuptFeedStarted, SizeBytes: 20},
+		{Hash: strings.Repeat("b", 40), SourceID: "102", Scope: scope, State: repository.TjuptFeedStopped, SizeBytes: 30},
+		{Hash: strings.Repeat("c", 40), SourceID: "103", Scope: scope, State: repository.TjuptFeedAdding, SizeBytes: 40},
+		{Hash: strings.Repeat("d", 40), SourceID: "104", Scope: scope, State: repository.TjuptFeedResuming, SizeBytes: 50},
+		{Hash: strings.Repeat("e", 40), SourceID: "105", Scope: scope, State: repository.TjuptFeedRemoving, SizeBytes: 60},
+		{Hash: strings.Repeat("f", 40), SourceID: "106", Scope: scope, State: repository.TjuptFeedGone, SizeBytes: 70},
+		{Hash: strings.Repeat("1", 40), SourceID: "107", Scope: "other-downloader", State: repository.TjuptFeedAdding, SizeBytes: 80},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	want := repository.TjuptFeedInventory{Managed: 5, UsedBytes: 200, Pending: 3}
+	view, err := feed.View(ctx)
+	if err != nil || view.Inventory == nil || *view.Inventory != want {
+		t.Fatalf("inventory = %+v, want %+v, err = %v", view.Inventory, want, err)
+	}
+	raw, err := json.Marshal(view)
+	if err != nil || bytes.Contains(raw, []byte(scope)) || bytes.Contains(raw, []byte(rows[0].Hash)) ||
+		bytes.Contains(raw, []byte(mockTjuptRSS)) || bytes.Contains(raw, []byte(mockTjuptHNR)) {
+		t.Fatalf("inventory view included an internal identifier or credential: %v", err)
+	}
+	root := plugin.cfg.Get()
+	root["downloaders"] = []any{map[string]any{"id": "qb", "type": "qbittorrent", "host": "http://example.invalid", "enabled": false}}
+	if err := plugin.cfg.Save(root); err != nil {
+		t.Fatal(err)
+	}
+	if view, err = feed.View(ctx); err != nil || view.Inventory != nil {
+		t.Fatalf("disabled downloader inventory should be omitted: %+v, %v", view.Inventory, err)
+	}
+}
+
 func TestTjuptFeedTrialResumesOnlyItsOwnPersistedStoppedTorrent(t *testing.T) {
 	ctx := context.Background()
 	db, plugin, dir := newTjuptFeedTest(t)

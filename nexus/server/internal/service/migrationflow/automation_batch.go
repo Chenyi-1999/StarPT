@@ -42,7 +42,7 @@ func (s *AutomationService) processIYUUBatches(ctx context.Context, current poli
 			continue
 		}
 		if len(tasks) > 0 {
-			s.checkIYUUBatch(ctx, snapshot.Route, tasks)
+			s.checkIYUUBatch(ctx, tasks)
 		}
 		if current.Enabled {
 			_, _ = s.repo.ResumeBatchRun(run, s.now())
@@ -51,37 +51,54 @@ func (s *AutomationService) processIYUUBatches(ctx context.Context, current poli
 }
 
 // checkIYUUBatch 只向 IYUU 发送本批的源哈希；没有明确结果的任务继续等待。
-func (s *AutomationService) checkIYUUBatch(ctx context.Context, snapshot automationSnapshot, tasks []repository.AutomationTask) {
+func (s *AutomationService) checkIYUUBatch(ctx context.Context, tasks []repository.AutomationTask) {
 	token := automationID("batch")
 	claimed, err := s.repo.ClaimBatchTasks(tasks, token, s.now())
 	if err != nil || len(claimed) == 0 {
 		return
 	}
-	hashes := make([]string, 0, len(claimed))
+	type batchTarget struct {
+		route automationSnapshot
+		tasks []repository.AutomationTask
+	}
+	byTarget := map[string]*batchTarget{}
 	for _, task := range claimed {
 		defer s.repo.Release(task.ID, token)
-		if s.authorizedTask(task, snapshot) == nil {
-			hashes = append(hashes, task.InfoHash)
-		}
-	}
-	var results map[string]bool
-	if len(hashes) > 0 && s.iyuuConfigured() {
-		lookupCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-		results, err = s.iyuuLookup(lookupCtx, snapshot.Target.BaseURL, hashes)
-		cancel()
-		if err != nil {
-			results = nil
-		}
-	}
-	for _, task := range claimed {
-		if s.authorizedTask(task, snapshot) != nil {
+		var route automationSnapshot
+		if json.Unmarshal([]byte(task.Snapshot), &route) != nil || route.Target.ID != task.Target || s.authorizedTask(task, route) != nil {
 			continue
 		}
-		var evidence *bool
-		if duplicate, ok := results[strings.ToLower(task.InfoHash)]; ok {
-			evidence = &duplicate
+		target := byTarget[task.Target]
+		if target == nil {
+			target = &batchTarget{route: route}
+			byTarget[task.Target] = target
 		}
-		_ = s.repo.ResolveBatchTask(task, evidence, s.now())
+		target.tasks = append(target.tasks, task)
+	}
+	for _, target := range byTarget {
+		hashes := make([]string, 0, len(target.tasks))
+		for _, task := range target.tasks {
+			hashes = append(hashes, task.InfoHash)
+		}
+		var results map[string]bool
+		if s.iyuuConfigured() {
+			lookupCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			results, err = s.iyuuLookup(lookupCtx, target.route.Target.BaseURL, hashes)
+			cancel()
+			if err != nil {
+				results = nil
+			}
+		}
+		for _, task := range target.tasks {
+			if s.authorizedTask(task, target.route) != nil {
+				continue
+			}
+			var evidence *bool
+			if duplicate, ok := results[strings.ToLower(task.InfoHash)]; ok {
+				evidence = &duplicate
+			}
+			_ = s.repo.ResolveBatchTask(task, evidence, s.now())
+		}
 	}
 }
 
@@ -99,7 +116,7 @@ func (s *AutomationService) finishBatchDuplicate(task repository.AutomationTask,
 			"state": repository.AutomationStateAlreadyExists, "message": message,
 		}, s.now())
 	}
-	if action == "keep" {
+	if action == "keep" || task.SourceTaskID != "" || len(snapshot.OtherTargets) > 0 {
 		finish("IYUU 已确认目标站存在，保留源下载")
 		return
 	}

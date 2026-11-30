@@ -51,17 +51,21 @@ func TestDashboardLayoutHTTP(t *testing.T) {
 		}
 	}
 
-	checkHidden(home)
+	checkHidden(home, "automation")
 	checkHidden(sites)
 	call(http.MethodPost, home, `{"columns":1,"order":["traffic"],"hidden":["tasks"]}`, http.StatusOK)
 	call(http.MethodPost, sites, `{"columns":2,"order":[],"hidden":["local-scan"]}`, http.StatusOK)
 	call(http.MethodPost, sites, `{"columns":1,"order":["local-scan"]}`, http.StatusOK)
-	checkHidden(home, "tasks")
+	checkHidden(home, "tasks", "automation")
 	checkHidden(sites, "local-scan")
 	call(http.MethodPost, sites, `{"columns":1,"order":[],"hidden":[]}`, http.StatusOK)
 	checkHidden(sites)
 	call(http.MethodPost, home, `{"columns":3,"order":[]}`, http.StatusBadRequest)
 	call(http.MethodPost, home, `{"columns":1,"order":[],"hidden":"tasks"}`, http.StatusBadRequest)
 	call(http.MethodPost, home, `{"columns":1,"hidden":[]}`, http.StatusBadRequest)
+	checkHidden(home, "tasks", "automation")
+	call(http.MethodPost, home, `{"columns":1,"order":["automation"],"hidden":[]}`, http.StatusOK)
+	checkHidden(home)
+	call(http.MethodPost, home, `{"columns":1,"order":["traffic"],"hidden":["tasks"]}`, http.StatusOK)
 	checkHidden(home, "tasks")
 }

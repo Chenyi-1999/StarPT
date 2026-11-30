@@ -2,6 +2,7 @@ package automation
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,60 @@ func TestDefaultsDisabledAndShanghaiMonthlySchedule(t *testing.T) {
 	}
 	if Month(time.Date(2026, 10, 31, 16, 1, 0, 0, time.UTC)) != "2026-11" {
 		t.Fatal("month used server timezone")
+	}
+}
+
+// TestTargetSeedingSettingsRoundTrip 验证旧规则兼容以及目标选项可保存和清空。
+func TestTargetSeedingSettingsRoundTrip(t *testing.T) {
+	old, err := DecodeSettings(`{"save_path":"/source"}`)
+	if err != nil || old.TargetTags != "" || old.TargetCategory != "" || old.TargetSavePath != "" {
+		t.Fatalf("legacy rule acquired target overrides: %+v %v", old, err)
+	}
+	saved, err := MergeSettings(old, map[string]any{
+		"target_tags": " 转种,电影 ", "target_category": " 做种 ", "target_save_path": " /seed/movies ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := DecodeSettings(string(data))
+	if err != nil || loaded.TargetTags != "转种,电影" || loaded.TargetCategory != "做种" || loaded.TargetSavePath != "/seed/movies" {
+		t.Fatalf("target overrides failed to round trip: %+v %v", loaded, err)
+	}
+	cleared, err := MergeSettings(loaded, map[string]any{
+		"target_tags": "", "target_category": "  ", "target_save_path": "",
+	})
+	if err != nil || !reflect.DeepEqual(cleared, old) {
+		t.Fatalf("clearing target overrides changed the original settings: %+v %v", cleared, err)
+	}
+}
+
+func TestAutomationTargetSitesLegacyAndValidation(t *testing.T) {
+	legacy, err := DecodeSettings(`{"target_site":"custom"}`)
+	if err != nil || !reflect.DeepEqual(legacy.TargetIDs(), []string{"custom"}) {
+		t.Fatalf("legacy target did not survive: %+v %v", legacy, err)
+	}
+	multi, err := MergeSettings(legacy, map[string]any{"target_sites": []string{"13city", "pt0ffcc"}})
+	if err != nil || multi.TargetSite != "13city" || !reflect.DeepEqual(multi.TargetIDs(), []string{"13city", "pt0ffcc"}) {
+		t.Fatalf("target order not preserved: %+v %v", multi, err)
+	}
+	legacyAgain, err := MergeSettings(multi, map[string]any{"target_site": "novahd"})
+	if err != nil || !reflect.DeepEqual(legacyAgain.TargetIDs(), []string{"novahd"}) {
+		t.Fatalf("legacy target update did not replace selection: %+v %v", legacyAgain, err)
+	}
+	for _, patch := range []map[string]any{
+		{"target_sites": []string{}},
+		{"target_sites": []string{"13city", "13CITY"}},
+		{"target_sites": []string{"13city", "zmpt"}},
+		{"target_sites": []string{"a", "b", "c", "d", "e", "f"}},
+		{"duplicate_action": "delete"},
+	} {
+		if _, err := MergeSettings(multi, patch); err == nil {
+			t.Fatalf("invalid target configuration accepted: %+v", patch)
+		}
 	}
 }
 func TestPolicyUnknownChecksCannotBecomeEligible(t *testing.T) {

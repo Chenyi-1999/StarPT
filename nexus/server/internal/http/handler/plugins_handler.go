@@ -59,6 +59,10 @@ func RegisterPlugins(g *gin.RouterGroup, dataDir string, db *gorm.DB, automation
 			SchemaVersion: 2, ID: automationPluginID, Name: "自动转种", Version: "2.0",
 			Description: "管理候选预览、转种规则、每月计划与任务记录。",
 			Blocks:      []plugins.Block{},
+			DashboardCards: []plugins.DashboardCard{{
+				ID: "overview", Version: 1, Title: "自动转种", Source: plugins.DashboardSourceAutomation, Width: "normal",
+				Target: plugins.DashboardTargetPlugin, Filters: plugins.DashboardFilters(plugins.DashboardSourceAutomation),
+			}},
 		},
 	)
 	ctx := context.Background()
@@ -87,6 +91,7 @@ func RegisterPlugins(g *gin.RouterGroup, dataDir string, db *gorm.DB, automation
 		c.Next()
 	})
 	g.GET("", h.list)
+	g.GET("/dashboard", h.dashboard)
 	g.POST("/refresh", h.refresh)
 	g.PUT("/:id/enabled", h.setEnabled)
 	g.PUT("/:id/settings", h.saveSettings)

@@ -54,13 +54,14 @@ type TjuptFeedView struct {
 		TjuptFeedSettings
 		UseSiteUploadLimit bool `json:"use_site_upload_limit"`
 	} `json:"settings"`
-	SiteUploadLimitMBps *int   `json:"site_upload_limit_mbps"`
-	Enabled             bool   `json:"enabled"`
-	RSSConfigured       bool   `json:"rss_configured"`
-	HNRConfigured       bool   `json:"hnr_configured"`
-	Running             bool   `json:"running"`
-	LastRunAt           string `json:"last_run_at,omitempty"`
-	LastMessage         string `json:"last_message"`
+	SiteUploadLimitMBps *int                           `json:"site_upload_limit_mbps"`
+	Enabled             bool                           `json:"enabled"`
+	RSSConfigured       bool                           `json:"rss_configured"`
+	HNRConfigured       bool                           `json:"hnr_configured"`
+	Running             bool                           `json:"running"`
+	LastRunAt           string                         `json:"last_run_at,omitempty"`
+	LastMessage         string                         `json:"last_message"`
+	Inventory           *repository.TjuptFeedInventory `json:"inventory,omitempty"`
 }
 
 // TjuptFeedResult 汇总本轮处理结果，恢复试运行任务不计入新增。
@@ -168,6 +169,12 @@ func (f *TjuptFeed) View(ctx context.Context) (TjuptFeedView, error) {
 	view.Settings.UseSiteUploadLimit = row.UseSiteUploadLimit
 	if limit, err := tjuptSiteUploadLimit(ctx, f.repo); err == nil {
 		view.SiteUploadLimitMBps = &limit
+	}
+	if d, err := f.plugin.downloader(view.Settings.DownloaderID); err == nil {
+		scope := tjuptFeedDigest(d.ID, d.Host, d.Username)
+		if inventory, err := f.repo.Inventory(ctx, scope); err == nil {
+			view.Inventory = &inventory
+		}
 	}
 	return view, nil
 }

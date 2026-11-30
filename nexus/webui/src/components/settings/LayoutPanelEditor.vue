@@ -45,37 +45,117 @@
         </p>
         <p v-else-if="savedMessage" class="layout-feedback" role="status">{{ savedMessage }}</p>
 
+        <p
+          v-if="pluginCards && home.catalogError"
+          class="layout-notice layout-notice--error"
+          role="alert"
+        >
+          暂时无法读取插件任务卡
+          <el-button link type="primary" @click="home.loadCatalog()">重试</el-button>
+        </p>
+        <details v-if="pluginCards" class="card-library">
+          <summary>插件任务卡库</summary>
+          <label class="card-library__search">
+            <span>搜索卡片</span>
+            <el-input v-model="search" placeholder="按插件或卡片名搜索" clearable />
+          </label>
+          <p v-if="!home.catalogError && home.catalogReadAt && !library.length" class="layout-help">
+            没有匹配的卡片。
+          </p>
+          <section v-for="plugin in library" :key="plugin.id" class="card-library__group">
+            <h3>{{ plugin.name }} <span v-if="!plugin.enabled">已停用</span></h3>
+            <ul>
+              <li v-for="card in plugin.dashboard_cards" :key="card.id">
+                <div>
+                  <strong>{{ card.title }}</strong>
+                  <p v-if="card.description">{{ card.description }}</p>
+                </div>
+                <el-button
+                  :disabled="saving || cardLimitReached"
+                  :aria-label="'添加' + card.title"
+                  @click="addCard(plugin, card)"
+                  >添加</el-button
+                >
+              </li>
+            </ul>
+          </section>
+        </details>
+
         <ol class="panel-order" :aria-label="`${title}模块顺序`">
           <li v-for="(panel, index) in draftOrder" :key="panel" class="panel-order__row">
             <span class="panel-order__rank" aria-hidden="true">{{ index + 1 }}</span>
             <label class="panel-order__toggle">
               <input
+                :id="panelControlId(panel)"
                 type="checkbox"
                 :checked="!draftHidden.includes(panel)"
                 :disabled="saving"
-                :aria-label="`显示${labels[panel]}`"
+                :aria-label="`显示${panelLabel(panel)}`"
                 @change="setPanelVisibility(panel, ($event.target as HTMLInputElement).checked)"
               />
-              <span class="panel-order__name">{{ labels[panel] }}</span>
+              <span class="panel-order__name">{{ panelLabel(panel) }}</span>
             </label>
             <span v-if="draftHidden.includes(panel)" class="panel-order__priority">已隐藏</span>
             <span v-else-if="panel === firstVisible" class="panel-order__priority">最高优先级</span>
-            <div class="panel-order__actions" :aria-label="`${labels[panel]}排序`">
+            <div class="panel-order__actions" :aria-label="`${panelLabel(panel)}排序`">
               <el-button
                 :icon="ArrowUp"
-                :aria-label="`上移${labels[panel]}`"
+                :aria-label="`上移${panelLabel(panel)}`"
                 :disabled="saving || index === 0"
                 @click="movePanel(index, -1)"
               />
               <el-button
                 :icon="ArrowDown"
-                :aria-label="`下移${labels[panel]}`"
+                :aria-label="`下移${panelLabel(panel)}`"
                 :disabled="saving || index === draftOrder.length - 1"
                 @click="movePanel(index, 1)"
               />
             </div>
+            <details
+              v-if="pluginCards && cardById.get(panel)"
+              class="card-preferences"
+              @toggle="togglePreferences(panel, $event)"
+            >
+              <summary>卡片设置</summary>
+              <DashboardCardPreferences
+                v-if="openPreferences.includes(panel)"
+                :card="cardById.get(panel)!"
+                :definition="home.lookup(cardById.get(panel)!)"
+                :disabled="saving"
+                :enabled="home.plugins.get(cardById.get(panel)!.plugin_id)?.enabled === true"
+                @update="updateCard"
+              />
+              <el-button
+                v-if="panel !== 'automation'"
+                text
+                type="danger"
+                :disabled="saving"
+                @click="removeCard(panel)"
+                >从布局移除</el-button
+              >
+            </details>
+          </li>
+          <li
+            v-for="{ plugin, definition } in availableCards"
+            :key="plugin.id + '/' + definition.id"
+            class="panel-order__row panel-order__row--available"
+          >
+            <label class="panel-order__toggle">
+              <input
+                type="checkbox"
+                :checked="false"
+                :disabled="saving || cardLimitReached"
+                :aria-label="`显示${definition.title}`"
+                @change="enableAvailableCard(plugin, definition)"
+              />
+              <span class="panel-order__name">{{ definition.title }}</span>
+            </label>
+            <span class="panel-order__priority">已隐藏</span>
           </li>
         </ol>
+        <p v-if="availableCards.length && cardLimitReached" class="layout-help">
+          首页最多保存 {{ cardLimit }} 张插件任务卡。移除一个卡片实例后可添加新的卡片。
+        </p>
         <p v-if="dirty" class="layout-help layout-help--pending">有未保存的布局更改。</p>
       </template>
     </div>
@@ -84,22 +164,72 @@
 
 <script setup lang="ts" generic="PanelID extends string">
 import { ArrowDown, ArrowUp, Grid } from '@element-plus/icons-vue'
-import { computed, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import type { DashboardLayout } from '@/stores/dashboardLayout'
+import { newHomeCard, useHomeLayoutStore, type HomeCardInstance } from '@/stores/homeLayout'
+import type { DashboardCardDefinition, DashboardPlugin } from '@/components/dashboard/types'
+import DashboardCardPreferences from './DashboardCardPreferences.vue'
 
 const props = defineProps<{
   layoutId: string
   title: string
   description: string
   labels: Readonly<Record<PanelID, string>>
+  pluginCards?: boolean
   store: {
     columns: 1 | 2
     order: PanelID[]
     hidden: PanelID[]
     load(force?: boolean): Promise<void>
-    save(draft: DashboardLayout<PanelID>): Promise<void>
+    save(draft: DashboardLayout<PanelID> & { cards?: HomeCardInstance[] }): Promise<void>
   }
 }>()
+const emit = defineEmits<{ ready: [] }>()
+
+const home = useHomeLayoutStore()
+const search = ref('')
+const openPreferences = shallowRef<PanelID[]>([])
+const draftCards = shallowRef<HomeCardInstance[]>([])
+const savedCards = shallowRef<HomeCardInstance[]>([])
+const cardById = computed(() => new Map(draftCards.value.map((card) => [card.id, card])))
+const cardLimit = 40
+const cardLimitReached = computed(() => draftCards.value.length >= cardLimit)
+const availableCards = computed(() => {
+  if (!props.pluginCards) return []
+  const inLayout = new Set(draftCards.value.map((card) => card.plugin_id + '/' + card.card_id))
+  return home.catalog.items.flatMap((plugin) =>
+    plugin.dashboard_cards
+      .filter((definition) => !inLayout.has(plugin.id + '/' + definition.id))
+      .map((definition) => ({ plugin, definition })),
+  )
+})
+const library = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase()
+  return home.catalog.items
+    .map((plugin) => ({
+      ...plugin,
+      dashboard_cards: plugin.dashboard_cards.filter((card) =>
+        [plugin.name, plugin.id, card.title, card.description ?? ''].some((text) =>
+          text.toLocaleLowerCase().includes(query),
+        ),
+      ),
+    }))
+    .filter((plugin) => plugin.dashboard_cards.length)
+})
+
+function panelLabel(panel: PanelID) {
+  const card = cardById.value.get(panel)
+  if (!card) return props.labels[panel] ?? panel
+  const definition = home.lookup(card)
+  const title =
+    definition?.title ??
+    home.plugins.get(card.plugin_id)?.name ??
+    (card.id === 'automation' ? '自动转种' : card.plugin_id + ' / ' + card.card_id)
+  const siblings = draftCards.value.filter(
+    (item) => item.plugin_id === card.plugin_id && item.card_id === card.card_id,
+  )
+  return siblings.length > 1 ? title + ' · ' + (siblings.indexOf(card) + 1) : title
+}
 
 const draftColumns = ref<1 | 2>(2)
 const draftOrder = shallowRef<PanelID[]>([])
@@ -114,6 +244,8 @@ const savedMessage = ref('')
 const dirty = computed(
   () =>
     draftColumns.value !== saved.value.columns ||
+    draftOrder.value.length !== saved.value.order.length ||
+    (props.pluginCards && JSON.stringify(draftCards.value) !== JSON.stringify(savedCards.value)) ||
     draftOrder.value.some((panel, index) => panel !== saved.value.order[index]) ||
     draftHidden.value.length !== saved.value.hidden.length ||
     draftHidden.value.some((panel) => !saved.value.hidden.includes(panel)),
@@ -123,6 +255,10 @@ const firstVisible = computed(() =>
 )
 
 function syncFromStore() {
+  if (props.pluginCards) {
+    savedCards.value = [...home.cards]
+    draftCards.value = [...savedCards.value]
+  }
   saved.value = {
     columns: props.store.columns,
     order: [...props.store.order],
@@ -142,6 +278,7 @@ async function loadLayout() {
   loading.value = true
   loadError.value = ''
   clearSaveFeedback()
+  if (props.pluginCards) void home.loadCatalog()
   try {
     await props.store.load(true)
     syncFromStore()
@@ -151,6 +288,8 @@ async function loadLayout() {
   } finally {
     loading.value = false
   }
+  await nextTick()
+  emit('ready')
 }
 
 function movePanel(index: number, direction: -1 | 1) {
@@ -169,6 +308,53 @@ function setPanelVisibility(panel: PanelID, visible: boolean) {
   clearSaveFeedback()
 }
 
+function panelControlId(panel: PanelID) {
+  return props.layoutId + '-visible-' + panel
+}
+
+function addCard(plugin: DashboardPlugin, definition: DashboardCardDefinition) {
+  if (saving.value || cardLimitReached.value) return
+  if (
+    plugin.id === 'automation' &&
+    definition.id === 'overview' &&
+    draftHidden.value.includes('automation' as PanelID)
+  ) {
+    setPanelVisibility('automation' as PanelID, true)
+    return
+  }
+  const card = newHomeCard(plugin, definition)
+  draftCards.value = [...draftCards.value, card]
+  draftOrder.value = [...draftOrder.value, card.id as PanelID]
+  clearSaveFeedback()
+  return card.id as PanelID
+}
+
+async function enableAvailableCard(plugin: DashboardPlugin, definition: DashboardCardDefinition) {
+  const panel = addCard(plugin, definition)
+  if (!panel) return
+  await nextTick()
+  document.getElementById(panelControlId(panel))?.focus()
+}
+
+function togglePreferences(panel: PanelID, event: Event) {
+  const details = event.target as HTMLDetailsElement
+  openPreferences.value = details.open
+    ? [...new Set([...openPreferences.value, panel])]
+    : openPreferences.value.filter((id) => id !== panel)
+}
+
+function updateCard(updated: HomeCardInstance) {
+  draftCards.value = draftCards.value.map((card) => (card.id === updated.id ? updated : card))
+  clearSaveFeedback()
+}
+
+function removeCard(id: PanelID) {
+  draftCards.value = draftCards.value.filter((card) => card.id !== id)
+  draftOrder.value = draftOrder.value.filter((panel) => panel !== id)
+  draftHidden.value = draftHidden.value.filter((panel) => panel !== id)
+  clearSaveFeedback()
+}
+
 async function saveLayout() {
   if (!dirty.value || saving.value) return
   saving.value = true
@@ -178,6 +364,7 @@ async function saveLayout() {
       columns: draftColumns.value,
       order: [...draftOrder.value],
       hidden: [...draftHidden.value],
+      ...(props.pluginCards && { cards: [...draftCards.value] }),
     })
     syncFromStore()
     savedMessage.value = `${props.title}已保存。`
@@ -332,6 +519,10 @@ onMounted(loadLayout)
   outline-offset: 3px;
 }
 
+.panel-order__row--available .panel-order__toggle {
+  grid-column: 2;
+}
+
 .panel-order__name {
   min-width: 0;
   color: var(--el-text-color-primary);
@@ -353,6 +544,69 @@ onMounted(loadLayout)
 
 .panel-order__actions :deep(.el-button) {
   margin: 0;
+}
+
+.card-library,
+.card-preferences {
+  min-width: 0;
+  color: var(--el-text-color-primary);
+}
+
+.card-library {
+  padding: 12px;
+  border: 1px solid var(--star-border);
+  border-radius: 10px;
+}
+
+.card-preferences {
+  grid-column: 2 / -1;
+  color: var(--el-text-color-secondary);
+}
+
+.card-library summary,
+.card-preferences summary {
+  padding: 4px 0;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.card-library__search {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+
+.card-library__group h3 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+
+.card-library__group h3 span {
+  font-weight: normal;
+}
+
+.card-library__group ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.card-library__group li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-top: 1px solid var(--star-border);
+  font-size: 14px;
+}
+
+.card-library__group p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 
 @media (max-width: 600px) {

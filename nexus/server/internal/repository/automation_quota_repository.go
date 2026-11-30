@@ -15,6 +15,14 @@ var (
 
 const automationPublishMonthExpr = "COALESCE(NULLIF(publish_month, ''), month)"
 const automationSuccessExpr = "(state IN ? OR (COALESCE(publish_confirmed_at, 0) > 0 AND state <> ?))"
+const automationGroupExpr = "COALESCE(NULLIF(source_task_id, ''), id)"
+
+func automationTaskGroup(task AutomationTask) string {
+	if task.SourceTaskID != "" {
+		return task.SourceTaskID
+	}
+	return task.ID
+}
 
 // automationConfirmTime 保存最早的确认时间，避免后续做种核对覆盖发布回执。
 func automationConfirmTime(now time.Time) clause.Expr {
@@ -44,13 +52,27 @@ func automationPublishSlots(db *gorm.DB, month string) *gorm.DB {
 // automationMonthUsage 在一个数据库快照里读取已发种与保守占位，排除已确认未发布的失败和重复。
 func automationMonthUsage(db *gorm.DB, month string) (published, pending int64, err error) {
 	var counts struct{ Published, Pending int64 }
-	err = db.Model(&AutomationTask{}).Select(`
-		COALESCE(SUM(CASE WHEN `+automationPublishMonthExpr+` = ? AND `+automationSuccessExpr+` THEN 1 ELSE 0 END), 0) AS published,
-		COALESCE(SUM(CASE WHEN
+	err = db.Table("(?) AS source_usage", automationMonthGroups(db, month)).
+		Select("COALESCE(SUM(published), 0) AS published, COALESCE(SUM(CASE WHEN published = 0 THEN pending ELSE 0 END), 0) AS pending").
+		Scan(&counts).Error
+	return counts.Published, counts.Pending, err
+}
+
+func automationMonthGroups(db *gorm.DB, month string) *gorm.DB {
+	return db.Model(&AutomationTask{}).Select(`
+		`+automationGroupExpr+` AS source_group,
+		MAX(CASE WHEN `+automationPublishMonthExpr+` = ? AND `+automationSuccessExpr+` THEN 1 ELSE 0 END) AS published,
+		MAX(CASE WHEN
 			(month = ? AND state IN ?)
 			OR (`+automationPublishMonthExpr+` = ? AND publish_attempted = ? AND state IN ? AND COALESCE(publish_confirmed_at, 0) = 0)
-		THEN 1 ELSE 0 END), 0) AS pending`,
+		THEN 1 ELSE 0 END) AS pending`,
 		month, automationPublishedStates, AutomationStateAlreadyExists, month, automationPrePublishStates, month, true, automationUncertainStates).
-		Where("month = ? OR publish_month = ?", month, month).Scan(&counts).Error
-	return counts.Published, counts.Pending, err
+		Where("month = ? OR publish_month = ?", month, month).Group(automationGroupExpr)
+}
+
+func automationGroupUsesMonth(db *gorm.DB, month, group string) (bool, error) {
+	var n int64
+	err := db.Table("(?) AS source_usage", automationMonthGroups(db, month)).
+		Where("source_group = ? AND (published > 0 OR pending > 0)", group).Count(&n).Error
+	return n > 0, err
 }

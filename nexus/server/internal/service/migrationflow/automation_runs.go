@@ -42,7 +42,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		_ = s.repo.FinishRunLeased(run, "failed", "扫描快照损坏", "[]", 0, s.now())
 		return
 	}
-	if err := s.validateFrozen(snapshot.Route); err != nil {
+	if err := s.validateFrozenTargets(ctx, snapshot.Route); err != nil {
 		_ = s.repo.FinishRunLeased(run, "failed", err.Error(), "[]", 0, s.now())
 		return
 	}
@@ -50,7 +50,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 	batch := run.Execute && batchRoute
 	expired := run.Execute && run.Month != policy.Month(s.now())
 	prior := 0
-	var excludedIDs map[string]bool
+	var excludedIDs map[string]map[string]bool
 	if batchRoute {
 		var err error
 		prior, err = s.repo.ReservedForCurrentBatch(run)
@@ -67,10 +67,13 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 			_ = s.repo.FinishRunLeased(run, "failed", "IYUU 令牌未配置，未开始下载", "[]", run.Selected, s.now())
 			return
 		}
-		var err error
-		excludedIDs, err = s.repo.BatchExcludedSourceIDs(snapshot.Route.Source.ID, snapshot.Route.Target.ID, run.Month)
-		if err != nil {
-			return
+		excludedIDs = make(map[string]map[string]bool)
+		for _, target := range snapshot.Route.targets() {
+			ids, err := s.repo.BatchExcludedSourceIDs(snapshot.Route.Source.ID, target.ID, run.Month)
+			if err != nil {
+				return
+			}
+			excludedIDs[target.ID] = ids
 		}
 	}
 	if expired {
@@ -79,7 +82,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 	}
 	observed := s.migrate.observeTask("candidate_scan", "执行自动化候选扫描", automationPluginRoute)
 	defer observed.finish(false, "候选扫描未完成", "")
-	rows, _, err := s.scan(ctx, snapshot.Route.Settings, observed, excludedIDs)
+	rows, err := s.scanAutomationTargets(ctx, snapshot.Route, observed, excludedIDs)
 	if run.Execute && errors.Is(s.requirePluginEnabled(ctx), repository.ErrAutomationPluginDisabled) {
 		_ = s.repo.PauseRunLeased(run, run.Selected)
 		observed.finish(false, "自动转种插件已停用，扫描等待恢复", "")
@@ -95,7 +98,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		_ = s.repo.FinishRunLeased(run, state, message, "[]", run.Selected+prior, s.now())
 		return
 	}
-	if err = s.validateFrozen(snapshot.Route); err != nil {
+	if err = s.validateFrozenTargets(ctx, snapshot.Route); err != nil {
 		_ = s.repo.FinishRunLeased(run, "failed", err.Error(), "[]", 0, s.now())
 		return
 	}
@@ -108,7 +111,6 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 	state := "completed"
 	if run.Execute {
 		observed.update("正在登记合格候选", candidateResultProgress(rows))
-		raw, _ := json.Marshal(snapshot.Route)
 		for index := range rows {
 			c := &rows[index]
 			if ctx.Err() != nil {
@@ -119,8 +121,13 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 			if !c.Eligible || (len(selected) > 0 && !selected[c.ID]) {
 				continue
 			}
-			task := repository.AutomationTask{ID: automationID("auto"), RunID: run.ID, Month: run.Month, Source: snapshot.Route.Source.ID, Target: snapshot.Route.Target.ID, SourceID: c.ID, Title: c.Title, InfoHash: c.InfoHash, Size: c.Size, Seeders: c.Seeders, Official: c.Official, Snapshot: string(raw), DownloaderID: snapshot.Route.Settings.DownloaderID, SavePath: snapshot.Route.Settings.SavePath, State: "reserved", Explicit: run.Explicit, CreatedAt: s.now().UnixMilli(), UpdatedAt: s.now().UnixMilli(), BatchCheck: batch}
-			err = s.repo.ReserveForRun(&task, snapshot.Route.Settings.MonthlyLimit, 0, run.ID, run.LeaseToken, s.now())
+			route, ok := snapshot.Route.forCandidate(*c)
+			if !ok {
+				continue
+			}
+			raw, _ := json.Marshal(route)
+			task := repository.AutomationTask{ID: automationID("auto"), RunID: run.ID, Month: run.Month, Source: route.Source.ID, Target: route.Target.ID, SourceID: c.ID, Title: c.Title, InfoHash: c.InfoHash, Size: c.Size, Seeders: c.Seeders, Official: c.Official, Snapshot: string(raw), DownloaderID: route.Settings.DownloaderID, SavePath: route.Settings.SavePath, State: "reserved", Explicit: run.Explicit, CreatedAt: s.now().UnixMilli(), UpdatedAt: s.now().UnixMilli(), BatchCheck: batch}
+			err = s.repo.ReserveForRun(&task, route.Settings.MonthlyLimit, 0, run.ID, run.LeaseToken, s.now())
 			if err != nil {
 				if errors.Is(err, repository.ErrAutomationPluginDisabled) {
 					selected := run.Selected

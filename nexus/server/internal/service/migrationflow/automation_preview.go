@@ -32,6 +32,8 @@ type automationPreviewCandidate struct {
 	Duplicate            bool     `json:"duplicate"`
 	Eligible             bool     `json:"eligible"`
 	Reasons              []string `json:"reasons"`
+
+	Targets []policy.TargetCheck `json:"targets,omitempty"`
 }
 
 type automationPreviewSettings struct {
@@ -43,6 +45,8 @@ type automationPreviewSettings struct {
 	MinLeechers  int     `json:"min_leechers"`
 	MonthlyLimit int     `json:"monthly_limit"`
 	DownloaderID string  `json:"downloader_id"`
+
+	TargetSites []string `json:"target_sites,omitempty"`
 }
 
 // Preview 为机器接口读取并筛选候选，不保存网页快照或改变执行状态。
@@ -104,14 +108,18 @@ func (s *AutomationService) preview(ctx context.Context, body map[string]any, st
 	if err != nil {
 		return automationError(err, 400)
 	}
-	rows, snapshot, err := s.scan(ctx, v, task)
+	snapshot, err := s.resolveAutomationTargets(ctx, v)
+	if err != nil {
+		return automationError(err, 400)
+	}
+	rows, err := s.scanAutomationTargets(ctx, snapshot, task, nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			task.finish(false, "预览已中断", "")
 		}
 		return automationError(err, 400)
 	}
-	result := map[string]any{"success": true, "candidates": rows, "settings": v, "source_digest": snapshot.Source.Digest, "target_digest": snapshot.Target.Digest}
+	result := map[string]any{"success": true, "candidates": rows, "settings": v, "source_digest": snapshot.Source.Digest, "target_digest": snapshot.targetDigest()}
 	if startedAt > 0 {
 		task.update("保存预览结果", candidateResultProgress(rows))
 		payload, err := json.Marshal(buildWebPreviewSnapshot(rows, snapshot))
@@ -136,9 +144,9 @@ func buildWebPreviewSnapshot(rows []policy.Candidate, route automationSnapshot) 
 	snapshot := automationPreviewSnapshot{
 		Candidates:   make([]automationPreviewCandidate, 0, len(rows)),
 		SourceDigest: route.Source.Digest,
-		TargetDigest: route.Target.Digest,
+		TargetDigest: route.targetDigest(),
 		Settings: automationPreviewSettings{
-			SourceSite: settings.SourceSite, TargetSite: settings.TargetSite,
+			SourceSite: settings.SourceSite, TargetSite: settings.TargetSite, TargetSites: settings.TargetSites,
 			MinSizeGiB: settings.MinSizeGiB, MaxSizeGiB: settings.MaxSizeGiB,
 			MinSeeders: settings.MinSeeders, MinLeechers: settings.MinLeechers,
 			MonthlyLimit: settings.MonthlyLimit, DownloaderID: settings.DownloaderID,
@@ -149,7 +157,7 @@ func buildWebPreviewSnapshot(rows []policy.Candidate, route automationSnapshot) 
 			ID: row.ID, Title: row.Title, DetailURL: previewDetailURL(row.DetailURL, row.ID),
 			Size: row.Size, Seeders: row.Seeders, Leechers: row.Leechers, Official: row.Official,
 			Episode: row.Episode, PreviouslyDownloaded: row.PreviouslyDownloaded,
-			DuplicateKnown: row.DuplicateKnown, Duplicate: row.Duplicate, Eligible: row.Eligible, Reasons: row.Reasons,
+			DuplicateKnown: row.DuplicateKnown, Duplicate: row.Duplicate, Eligible: row.Eligible, Reasons: row.Reasons, Targets: row.Targets,
 		})
 	}
 	return snapshot

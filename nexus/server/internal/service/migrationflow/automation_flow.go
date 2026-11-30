@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pt-nexus/server/internal/config"
@@ -51,6 +52,20 @@ func (s *AutomationService) authorizedTask(task repository.AutomationTask, snaps
 	return s.requirePluginEnabled(context.Background())
 }
 
+// authorizeAutomationStage 允许有效同组目标推进一次源下载；发布及资料阶段仍使用各自冻结站点。
+func (s *AutomationService) authorizeAutomationStage(task repository.AutomationTask, snapshot automationSnapshot) error {
+	err := s.authorizedTask(task, snapshot)
+	if err == nil || (task.State != "reserved" && task.State != "downloading") {
+		return err
+	}
+	for _, target := range snapshot.OtherTargets {
+		if s.authorizedTask(task, snapshot.forTarget(target)) == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 // advanceTask 只编排获取、完整下载、原生处理和原子队列交接，底层解析在各自分层实现。
 func (s *AutomationService) advanceTask(ctx context.Context, task repository.AutomationTask) {
 	var snapshot automationSnapshot
@@ -58,7 +73,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 		s.failTask(task, "任务快照无效", false)
 		return
 	}
-	if s.authorizedTask(task, snapshot) != nil {
+	if s.authorizeAutomationStage(task, snapshot) != nil {
 		return
 	}
 	if task.State == repository.AutomationStateDuplicateCleanup {
@@ -80,7 +95,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 	var gateRefusedSourceAdd bool
 	if native, ok := d.(downloaderclient.Downloader); ok {
 		d = native.WithEffectGuard(func() error {
-			err := s.authorizedTask(task, snapshot)
+			err := s.authorizeAutomationStage(task, snapshot)
 			gateRefusedSourceAdd = errors.Is(err, repository.ErrAutomationPluginDisabled)
 			return err
 		})
@@ -99,18 +114,12 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		sp, _ := acquireautomation.ProfileFrom(snapshot.Source)
-		tp, _ := acquireautomation.ProfileFrom(snapshot.Target)
 		sourceCookie, err := s.profiles.Cookie(task.Source)
 		if err != nil {
 			s.failTask(task, "源站凭据不可用", false)
 			return
 		}
-		targetCookie, err := s.profiles.Cookie(task.Target)
-		if err != nil {
-			s.failTask(task, "目标站凭据不可用", false)
-			return
-		}
-		candidate, err := s.scanner.Inspect(ctx, sp, tp, sourceCookie, targetCookie, task.SourceID)
+		candidate, err := s.inspectAutomationDownload(ctx, task, snapshot, sp, sourceCookie)
 		if err != nil {
 			s.failTask(task, "下载前重新检查失败", false)
 			return
@@ -132,7 +141,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			s.failTask(task, message, false)
 			return
 		}
-		if s.authorizedTask(task, snapshot) != nil {
+		if s.authorizeAutomationStage(task, snapshot) != nil {
 			return
 		}
 		if err = acquirefetch.ValidateTorrentNetwork(candidate.Torrent, snapshot.Source.AnnounceHosts...); err != nil {
@@ -155,7 +164,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 				return
 			}
 		}
-		if s.authorizedTask(task, snapshot) != nil {
+		if s.authorizeAutomationStage(task, snapshot) != nil {
 			return
 		}
 		if err = s.checkTaskDownloadHistory(ctx, task); err != nil {
@@ -178,7 +187,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 		task.State = "downloading"
 		task.TorrentPath = torrentPath
 		task.DownloadAttempted = true
-		if err := s.authorizedTask(task, snapshot); err != nil {
+		if err := s.authorizeAutomationStage(task, snapshot); err != nil {
 			if errors.Is(err, repository.ErrAutomationPluginDisabled) {
 				_ = s.repo.RestoreUnsentAutomationDownload(task, s.now())
 			}
@@ -194,7 +203,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 				s.failTask(task, "相同种子在提交前已存在于下载器，未提交新下载", false)
 				return
 			}
-			if s.authorizedTask(task, snapshot) != nil {
+			if s.authorizeAutomationStage(task, snapshot) != nil {
 				return
 			}
 			confirmed, queryErr := d.TorrentStatus(task.InfoHash)
@@ -206,7 +215,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 		}
 	}
 	if task.State == "downloading" {
-		if s.authorizedTask(task, snapshot) != nil {
+		if s.authorizeAutomationStage(task, snapshot) != nil {
 			return
 		}
 		status, err := d.TorrentStatus(task.InfoHash)
@@ -229,7 +238,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 		if status.Progress < 1 || status.AmountLeft != 0 {
 			return
 		}
-		if s.authorizedTask(task, snapshot) != nil {
+		if s.authorizeAutomationStage(task, snapshot) != nil {
 			return
 		}
 		complete, err := d.TorrentFilesComplete(task.InfoHash)
@@ -237,12 +246,10 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if task.BatchCheck {
-			_ = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{
-				"state": repository.AutomationStateWaitingBatch, "message": "文件已完整，等待本批下载结束后统一用 IYUU 查重",
-			}, s.now())
+			_ = s.completeAutomationDownload(task, snapshot, repository.AutomationStateWaitingBatch, "文件已完整，等待本批下载结束后统一用 IYUU 查重")
 			return
 		}
-		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "preparing", "message": "完整文件完成，交给原生资料处理"}, s.now()); err != nil {
+		if err = s.completeAutomationDownload(task, snapshot, "preparing", "完整文件完成，交给原生资料处理"); err != nil {
 			return
 		}
 		task.State = "preparing"
@@ -295,6 +302,63 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			s.failTask(task, "原生队列交接失败，未尝试上传："+err.Error(), false)
 		}
 	}
+}
+
+// inspectAutomationDownload 仅在至少一个冻结的目标路由通过核对时允许源下载。
+// 某一站临时无法查重时允许其他已通过的目标继续；发布前每个目标仍独立检查。
+func (s *AutomationService) inspectAutomationDownload(ctx context.Context, task repository.AutomationTask, snapshot automationSnapshot, source acquireautomation.Profile, sourceCookie string) (policy.Candidate, error) {
+	check := func(route automationSnapshot) (policy.Candidate, error) {
+		if err := s.validateFrozenContext(ctx, route); err != nil {
+			return policy.Candidate{}, err
+		}
+		target, err := acquireautomation.ProfileFrom(route.Target)
+		if err != nil {
+			return policy.Candidate{}, err
+		}
+		cookie, err := s.profiles.CookieContext(ctx, route.Target.ID)
+		if err != nil {
+			return policy.Candidate{}, err
+		}
+		return s.scanner.Inspect(ctx, source, target, sourceCookie, cookie, task.SourceID)
+	}
+	primary, primaryErr := check(snapshot)
+	passes := func(candidate policy.Candidate, err error) bool {
+		return err == nil && candidate.InfoHash == task.InfoHash && candidate.Size == task.Size && policy.Evaluate(candidate, snapshot.Settings).Eligible
+	}
+	if passes(primary, primaryErr) {
+		return primary, nil
+	}
+	for _, target := range snapshot.OtherTargets {
+		if slices.Contains(snapshot.DeferredTargets, target.ID) {
+			continue
+		}
+		route := snapshot.forTarget(target)
+		if candidate, err := check(route); passes(candidate, err) {
+			return candidate, nil
+		}
+	}
+	return primary, primaryErr
+}
+
+// completeAutomationDownload 持久化完整源载荷并为其他已通过预检查的站点创建独立发布任务。
+func (s *AutomationService) completeAutomationDownload(task repository.AutomationTask, snapshot automationSnapshot, state, message string) error {
+	if len(snapshot.OtherTargets) == 0 {
+		return s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": state, "message": message}, s.now())
+	}
+	targets := make([]repository.AutomationTask, 0, len(snapshot.OtherTargets))
+	for _, target := range snapshot.OtherTargets {
+		route, err := json.Marshal(snapshot.forTarget(target))
+		if err != nil {
+			return err
+		}
+		next := repository.AutomationTask{ID: automationID("auto"), Target: target.ID, Snapshot: string(route)}
+		if slices.Contains(snapshot.DeferredTargets, target.ID) {
+			next.State = repository.AutomationStateWaitingTarget
+			next.Message = "目标站预检未确认，已保留共享源文件。请重新核对该站。"
+		}
+		targets = append(targets, next)
+	}
+	return s.repo.CompleteSourceDownload(task, state, message, targets, s.now())
 }
 
 // waitForAutomationMedia 保留下载及配额，下一轮在退避期结束后仅检查媒体资料。

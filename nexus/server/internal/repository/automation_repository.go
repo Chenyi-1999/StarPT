@@ -67,6 +67,8 @@ type AutomationQuota struct {
 // AutomationTask 保存自动任务状态与冻结的非秘密站点快照。发布尝试后禁止再次上传。
 type AutomationTask struct {
 	ID                        string   `json:"id" gorm:"primaryKey;size:100"`
+	SourceTaskID              string   `json:"source_task_id,omitempty" gorm:"index;size:100"`
+	SourceComplete            bool     `json:"-"`
 	RunID                     string   `json:"run_id"`
 	Month                     string   `json:"month" gorm:"index;uniqueIndex:automation_route_month,priority:4;size:7"`
 	Source                    string   `json:"source" gorm:"uniqueIndex:automation_route_month,priority:1;size:100"`
@@ -198,11 +200,66 @@ func (r *AutomationRepository) HasDownloadHistory(source, sourceID, hash, except
 	query := automationSourceIdentity(r.db, source, sourceID, hash).
 		Where("(download_attempted = ? OR publish_attempted = ? OR state IN ?)", true, true, automationDownloadStates)
 	if exceptTaskID != "" {
-		query = query.Where("id <> ?", exceptTaskID)
+		query = query.Where("id <> ? AND COALESCE(source_task_id, '') <> ?", exceptTaskID, exceptTaskID)
 	}
 	var existing int64
 	err := query.Count(&existing).Error
 	return existing > 0, err
+}
+
+// CompleteSourceDownload 保存同一个经 qB 完整校验的源，并在同一租约事务中创建其他目标任务。
+func (r *AutomationRepository) CompleteSourceDownload(task AutomationTask, state, message string, targets []AutomationTask, now time.Time) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockAutomationPlugin(tx); err != nil {
+			return err
+		}
+		var owner AutomationTask
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND state = ? AND lease_token = ? AND lease_until > ? AND download_attempted = ? AND COALESCE(source_task_id, '') = ''",
+				task.ID, "downloading", task.LeaseToken, now.UnixMilli(), true).Take(&owner).Error
+		if err != nil {
+			return err
+		}
+		if owner.TorrentPath == "" {
+			return ErrAutomationFence
+		}
+		res := tx.Model(&AutomationTask{}).
+			Where("id = ? AND state = ? AND lease_token = ?", owner.ID, owner.State, owner.LeaseToken).
+			Updates(map[string]any{"state": state, "source_complete": true, "message": message, "updated_at": now.UnixMilli()})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrAutomationFence
+		}
+		if owner.SourceComplete {
+			return nil
+		}
+		for _, target := range targets {
+			child := AutomationTask{
+				ID: target.ID, SourceTaskID: owner.ID, RunID: owner.RunID, Month: owner.Month,
+				Source: owner.Source, Target: target.Target, SourceID: owner.SourceID, Title: owner.Title,
+				InfoHash: owner.InfoHash, Size: owner.Size, Seeders: owner.Seeders, Official: owner.Official,
+				State: state, Message: message, Snapshot: target.Snapshot, DownloaderID: owner.DownloaderID,
+				SavePath: owner.SavePath, TorrentPath: owner.TorrentPath, BatchCheck: owner.BatchCheck,
+				Explicit: owner.Explicit, CreatedAt: now.UnixMilli(), UpdatedAt: now.UnixMilli(),
+			}
+			if target.Target == owner.Target || target.Target == "" || target.Snapshot == "" {
+				return ErrAutomationFence
+			}
+			if target.State == AutomationStateWaitingTarget {
+				child.State, child.Message = target.State, target.Message
+			}
+			insert := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "source"}, {Name: "target"}, {Name: "source_id"}, {Name: "month"}},
+				DoNothing: true,
+			}).Create(&child)
+			if insert.Error != nil {
+				return insert.Error
+			}
+		}
+		return nil
+	})
 }
 
 // Reserve 在同一事务内预留一个可能成功的发布名额并记录下载统计。旧字节上限参数仅为调用兼容保留。
@@ -262,6 +319,8 @@ type AutomationTaskProgress struct {
 	Message          string   `json:"message"`
 	DownloadProgress *float64 `json:"download_progress,omitempty"`
 	UpdatedAt        int64    `json:"updated_at"`
+	PublishAttempted bool     `json:"publish_attempted,omitempty"`
+	ResultURL        string   `json:"result_url,omitempty"`
 	CreatedAt        int64    `json:"-"`
 	QueueID          *int64   `json:"-"`
 }
@@ -277,6 +336,41 @@ func (r *AutomationRepository) ActiveTasks() ([]AutomationTaskProgress, error) {
 		Select(automationProgressColumns).
 		Where("state IN ?", states).Order("updated_at DESC").Order("id ASC").Find(&rows).Error
 	return rows, err
+}
+
+// DownloadingTasks 读取下载中的预览与总数，不查询下载器。
+func (r *AutomationRepository) DownloadingTasks(limit int) ([]AutomationTaskProgress, int64, error) {
+	rows := []AutomationTaskProgress{}
+	var total int64
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		query := func() *gorm.DB { return tx.Model(&AutomationTask{}).Where("state = ?", "downloading") }
+		if err := query().Count(&total).Error; err != nil {
+			return err
+		}
+		return query().Select(automationProgressColumns).
+			Order("updated_at DESC").Order("id ASC").Limit(limit).Find(&rows).Error
+	})
+	return rows, total, err
+}
+
+// ReviewTasks 返回需要人工核对的任务，包含提交核对或安全重试所需的公开字段。
+func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
+	rows := []AutomationReviewTask{}
+	err := r.db.Model(&AutomationTask{}).
+		Select(automationProgressColumns+", publish_attempted, result_url, source_id, snapshot").
+		Where("state IN ? OR (state = ? AND (message LIKE ? OR message LIKE ?))",
+			[]string{"needs_review", AutomationStateWaitingTarget}, AutomationStateWaitingMedia,
+			"已有人工截图待确认%", "%请在原生资料页%确认截图%").
+		Order("updated_at DESC").Order("id ASC").Find(&rows).Error
+	return rows, err
+}
+
+// AutomationReviewTask 包含待核对界面跳转所需的资料位置，原始快照保留在服务端。
+type AutomationReviewTask struct {
+	AutomationTaskProgress `gorm:"embedded"`
+	SourceID               string `json:"-"`
+	Snapshot               string `json:"-"`
+	ReviewURL              string `json:"review_url,omitempty" gorm:"-"`
 }
 
 // RecentAutomationOutcomes 返回近期没有单独站点发布回执的自动化终态。
@@ -440,7 +534,7 @@ func (r *AutomationRepository) Cancel(id string, now time.Time) error {
 				return err
 			}
 		}
-		if !row.DownloadAttempted && row.QueueID == nil {
+		if !row.DownloadAttempted && row.QueueID == nil && row.SourceTaskID == "" {
 			return refundAutomationQuota(tx, row.Month, row.Size)
 		}
 		return nil
@@ -480,12 +574,24 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 				return err
 			}
 			if published+pending >= int64(flags.MonthlyLimit) {
-				return ErrAutomationQuota
+				used, err := automationGroupUsesMonth(tx, task.Month, automationTaskGroup(task))
+				if err != nil {
+					return err
+				}
+				if !used {
+					return ErrAutomationQuota
+				}
 			}
 		}
 		next := "reserved"
 		if task.DownloadAttempted {
 			next = "downloading"
+		}
+		if task.SourceTaskID != "" {
+			next = "preparing"
+			if task.BatchCheck && task.BatchCheckedAt <= 0 {
+				next = AutomationStateWaitingBatch
+			}
 		}
 		if task.QueueID != nil {
 			q := tx.Model(&PublishQueueTask{}).Where("id = ? AND status = ?", *task.QueueID, PublishQueueStatusFailed).Updates(map[string]any{"status": PublishQueueStatusQueued, "next_run_at": nil, "started_at": nil, "finished_at": nil})
@@ -577,11 +683,18 @@ func (r *AutomationRepository) BeginPublishPrepared(queueID int64, now time.Time
 				return err
 			}
 			var taken int64
-			if err := automationPublishSlots(tx, publishMonth).Count(&taken).Error; err != nil {
+			slots := automationPublishSlots(tx, publishMonth)
+			if err := slots.Session(&gorm.Session{}).Select("COUNT(DISTINCT " + automationGroupExpr + ")").Scan(&taken).Error; err != nil {
 				return err
 			}
 			if taken >= int64(flags.MonthlyLimit) {
-				return ErrAutomationQuota
+				var sameGroup int64
+				if err := slots.Where(automationGroupExpr+" = ?", automationTaskGroup(task)).Count(&sameGroup).Error; err != nil {
+					return err
+				}
+				if sameGroup == 0 {
+					return ErrAutomationQuota
+				}
 			}
 		}
 		var n int64

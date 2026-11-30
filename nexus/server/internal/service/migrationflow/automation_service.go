@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,9 +39,12 @@ type AutomationService struct {
 	previewStarted atomic.Int64
 }
 type automationSnapshot struct {
-	Settings policy.Settings     `json:"settings"`
-	Source   siteprofile.Profile `json:"source"`
-	Target   siteprofile.Profile `json:"target"`
+	Settings        policy.Settings                 `json:"settings"`
+	Source          siteprofile.Profile             `json:"source"`
+	Target          siteprofile.Profile             `json:"target"`
+	OtherTargets    []siteprofile.Profile           `json:"other_targets,omitempty"`
+	DeferredTargets []string                        `json:"deferred_targets,omitempty"`
+	PublishTargets  []automationFrozenPublishTarget `json:"publish_targets,omitempty"`
 }
 
 // NewAutomationService 创建模块并恢复不确定上传，失败时不启用调度。
@@ -131,12 +135,12 @@ func (s *AutomationService) UpdateSettingsContext(ctx context.Context, body map[
 		return automationError(err, 400)
 	}
 	if next.Enabled {
-		_, target, resolveErr := s.resolveContext(ctx, next)
+		route, resolveErr := s.resolveAutomationTargets(ctx, next)
 		if resolveErr != nil {
 			return automationError(resolveErr, 400)
 		}
-		if len(target.AnnounceHosts) == 0 {
-			return automationError(errors.New("目标站未配置可信 tracker 域名，无法证明目标做种；请先更新站点声明 announce_hosts"), 400)
+		if err = route.requireTargetTrackers(); err != nil {
+			return automationError(err, 400)
 		}
 		if _, err = s.downloader(next.DownloaderID); err != nil {
 			return automationError(err, 400)
@@ -288,7 +292,19 @@ func (s *AutomationService) excludePreviouslyDownloaded(ctx context.Context, sou
 // checkTaskDownloadHistory 为待执行任务复核其他任务的下载记录。
 // 已拥有的本任务记录不视为重复。此检查只读，不接触下载器或目标站。
 func (s *AutomationService) checkTaskDownloadHistory(ctx context.Context, task repository.AutomationTask) error {
-	seen, err := s.repo.WithContext(ctx).HasDownloadHistory(task.Source, task.SourceID, task.InfoHash, task.ID)
+	repo := s.repo.WithContext(ctx)
+	ownerID := task.ID
+	if task.SourceTaskID != "" {
+		owner, err := repo.Task(task.SourceTaskID)
+		if err != nil || owner.SourceTaskID != "" || !owner.DownloadAttempted || !owner.SourceComplete ||
+			owner.RunID != task.RunID || owner.Source != task.Source || owner.SourceID != task.SourceID ||
+			owner.InfoHash != task.InfoHash || owner.Size != task.Size || owner.DownloaderID != task.DownloaderID ||
+			owner.SavePath != task.SavePath || owner.TorrentPath == "" || owner.TorrentPath != task.TorrentPath {
+			return errors.New("同一资源的源下载证据不完整")
+		}
+		ownerID = owner.ID
+	}
+	seen, err := repo.HasDownloadHistory(task.Source, task.SourceID, task.InfoHash, ownerID)
 	if err != nil {
 		return errors.New("自动下载历史读取失败")
 	}
@@ -365,20 +381,22 @@ func (s *AutomationService) run(ctx context.Context, body map[string]any, schedu
 			return automationError(err, 400)
 		}
 	}
-	source, target, err := s.resolveContext(ctx, v)
+	route, err := s.resolveAutomationTargets(ctx, v)
 	if err != nil {
 		return automationError(err, 400)
 	}
-	if previewSourceDigest != "" && (source.Digest != previewSourceDigest || target.Digest != previewTargetDigest) {
+	if previewSourceDigest != "" && (route.Source.Digest != previewSourceDigest || route.targetDigest() != previewTargetDigest) {
 		return automationError(errors.New("站点声明已改变，请重新预览后再加入队列"), 409)
 	}
-	if execute && usesIYUUBatches(automationSnapshot{Settings: v, Source: *source}) && !s.iyuuConfigured() {
+	if execute && usesIYUUBatches(route) && !s.iyuuConfigured() {
 		return automationError(errors.New("请先在 IYUU 设置中配置令牌，再运行织梦自动下载"), 400)
 	}
-	if execute && len(target.AnnounceHosts) == 0 {
-		return automationError(errors.New("目标站缺少可信 announce_hosts，无法安全核对目标做种；只读扫描仍可用"), 400)
+	if execute {
+		if err = route.requireTargetTrackers(); err != nil {
+			return automationError(err, 400)
+		}
 	}
-	snapshot := automationRunSnapshot{Route: automationSnapshot{Settings: v, Source: *source, Target: *target}, SelectedIDs: selected}
+	snapshot := automationRunSnapshot{Route: route, SelectedIDs: selected}
 	raw, _ := json.Marshal(snapshot)
 	run := repository.AutomationRun{ID: automationID("run"), Month: policy.Month(s.now()), Status: "queued", Snapshot: string(raw), CreatedAt: s.now().UnixMilli(), Execute: execute, Explicit: explicit, Scheduled: scheduled, Message: "扫描已登记，等待后台读取候选"}
 	if scheduled {
@@ -405,7 +423,50 @@ func (s *AutomationService) ListActiveTasks(ctx context.Context) (map[string]any
 	if err != nil {
 		return automationError(errors.New("读取进行中任务失败"), 500)
 	}
-	return map[string]any{"success": true, "tasks": rows}, 200
+	return map[string]any{"success": true, "tasks": rows, "total": len(rows)}, 200
+}
+
+const automationDashboardPreviewLimit = 16
+
+// ListDownloadingTasks 返回下载中记录的总数与有限预览，只读任务存储。
+func (s *AutomationService) ListDownloadingTasks(ctx context.Context) (map[string]any, int) {
+	rows, total, err := s.repo.WithContext(ctx).DownloadingTasks(automationDashboardPreviewLimit)
+	if err != nil {
+		return automationError(errors.New("读取下载中任务失败"), 500)
+	}
+	return map[string]any{"success": true, "tasks": rows, "total": total}, 200
+}
+
+// ListReviewTasks 为插件和首页提供同一份待核对列表，只读取任务记录。
+func (s *AutomationService) ListReviewTasks(ctx context.Context) (map[string]any, int) {
+	return s.listReviewTasks(ctx, false)
+}
+
+// ListReviewPreview 读取工作台预览，列表长度与完整计数分开。
+func (s *AutomationService) ListReviewPreview(ctx context.Context) (map[string]any, int) {
+	return s.listReviewTasks(ctx, true)
+}
+
+func (s *AutomationService) listReviewTasks(ctx context.Context, preview bool) (map[string]any, int) {
+	rows, err := s.repo.WithContext(ctx).ReviewTasks()
+	if err != nil {
+		return automationError(errors.New("读取待核对任务失败"), 500)
+	}
+	total := len(rows)
+	if preview && total > automationDashboardPreviewLimit {
+		rows = rows[:automationDashboardPreviewLimit]
+	}
+	for i := range rows {
+		row := &rows[i]
+		if row.State == repository.AutomationStateWaitingMedia {
+			var snapshot automationSnapshot
+			if json.Unmarshal([]byte(row.Snapshot), &snapshot) == nil && row.SourceID != "" && snapshot.Source.NativeName() != "" {
+				query := url.Values{"torrent_id": {row.SourceID}, "site_name": {snapshot.Source.NativeName()}}
+				row.ReviewURL = "/seed-maintenance?" + query.Encode()
+			}
+		}
+	}
+	return map[string]any{"success": true, "tasks": rows, "total": total}, 200
 }
 
 // ListTasksContext 在机器事务中读取真实任务和用量，不产生外部操作。
@@ -469,7 +530,7 @@ func (s *AutomationService) RetryContext(ctx context.Context, id string) (map[st
 
 type automationDownloader interface {
 	AddSourceTorrent([]byte, string, string, string) error
-	EnsureTargetSeeding([]byte, string, string, string) error
+	EnsureTargetSeeding([]byte, string, string, string, downloaderclient.AddTorrentOptions) error
 	TorrentStatus(string) (downloaderclient.AutomationTorrentStatus, error)
 	TorrentFilesComplete(string) (bool, error)
 	Trackers(string) ([]downloaderclient.AutomationTracker, error)
