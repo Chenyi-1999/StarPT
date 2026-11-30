@@ -1362,3 +1362,10 @@
 - 更新 compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 的版本标识至 v1.2.9，并提交 152 验证的 webui/dist。Prettier、ESLint、31 个 Go 测试包、13 项前端测试、类型检查、Vite 构建及 152 隔离容器实包验证通过。Playwright 以 1440、390 和 320 像素核对尺寸、蓝底白勾、动效、键盘、设置按钮独立、保存后显隐及数据保留。
 - 152 已部署 ptmove-nexus:1.2.9，镜像 ID sha256:a272445f09a351996e52f9e7cf2670e8ef0fd72c7815ea777d2e948944a90c55。公网健康、权限、界面资源、持久挂载及 Pull Hub 通过。回退镜像 ptmove-nexus:1.2.8 及切换前 Compose 已保留。未运行真实刷流、发种，未部署 OVH 或操作 81。
 - 截至本条记录 Git 提交、推送和发行待完成。此版本集成 v1.2.7 和 v1.2.8 的布局改动，优先分发本版完整镜像；Gitee 历史附件保持原样，分发结果另记。
+
+## PTM-20261130-TASK-CARD-VISIBILITY-129-RELEASE — 2026-11-30T20:55:00+08:00 — Codex /root、stream_release，v1.2.9 发行回执
+
+- GitHub 和 Gitee 的 v1.2.9 标签均指向 6d653d6d49631e9618ed599f6abd1f5b4bb9eb71。两次较早的界面调整已包含在本版。v1.2.7、v1.2.8 中间发行停在 GitHub 草稿，源码标签和 152 回退镜像保留。
+- 152 同一已验收 Linux amd64 镜像导出 435311300 字节的压缩流，SHA-256 c568106f8a63d16d4d4dd9b7b41299b054b1d607dad1ba88cff4f2a4178739be。流式验证八个 OCI blob、六层、配置及版本，未再次载入整包。GitHub 52 卷及清单、合并说明、Compose 和校验三项附件的大小和 GitHub 摘要均通过，已公开发行。默认链路上传中间版本出现不完整回执，改用 152 的已验证 TLS 路由及 8 MiB 流式续传，本版完成。
+- Gitee 既有 v1.2.5、v1.2.6 附件合计 798098759 字节，按公开配额无法同时容纳本版完整镜像。保留历史附件，已发布带 Compose 与两份校验文件的预发行，提供同版本 GitHub 镜像入口。独立 Gitee 镜像分发未完成。
+- 152 仍运行 ptmove-nexus:1.2.9，健康已核对。未部署 OVH 或操作 81。回执存放在 D 盘 StarPT 发布暂存目录。对应源码、版本和产物已推送，回执提交随后同步。
