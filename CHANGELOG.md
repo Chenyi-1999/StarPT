@@ -1376,3 +1376,9 @@
 - 更新 compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 到 v1.2.10，并提交 152 验证的 webui/dist。Prettier、ESLint、Vue 类型检查、13 项前端测试、Vite 构建和 31 个 Go 测试包通过。两个离线 Chrome 验证覆盖桌面和 390、320 像素、键盘、同位置顺延、输入验证、无自动写入、保存刷新和设置保留。152 用真实北洋园 ZIP 隔离验收，首页、做种检索排序接口保存后读取一致。
 - 152 已部署 ptmove-nexus:1.2.10，镜像 ID sha256:7cc96e35ae57170858a272cd814d328101324d1418e756b50e1d9f5ab43c8ac1。公网健康、资源、权限、挂载及 Pull Hub 通过。保留 ptmove-nexus:1.2.9 和原 Compose。构建前仅清理 StarPT 目录中超过 48 小时的可再生 Go 缓存 689543427 字节。未执行真实刷流、发种，未部署 OVH 或操作 81。
 - 本条记录时，Git 提交、推送和发行待完成。Gitee 历史发行附件保留。归档校验与发布结果另记。
+
+## PTM-20261130-LAYOUT-PRIORITY-1210-RELEASE — 2026-11-30T21:21:18+08:00 — Codex /root，v1.2.10 发行回执
+
+- GitHub 和 Gitee 的 v1.2.10 标签均指向 ff5a778cfa36cefe53cfa05a6e6d53ebd2ac8b61。三份运行源码与 152 构建树哈希匹配。
+- 152 导出 435311845 字节的同一 Linux amd64 镜像，SHA-256 71e6b0887c4333d6c9b445f0ab70e4f0b251fd7a18897059db27fad4acc0ba5f。校验六层与八个 OCI blob，流式重新载入后镜像摘要不变。GitHub 已公开发行 52 个分卷、清单、合并说明、Compose 和校验文件，平台摘要及大小全部匹配。
+- Gitee 已随预发行附三项 Compose 和校验文件。仓库附件额度不足，完整镜像通过同版本 GitHub 下载，历史附件保留。v1.2.10 在 152 健康运行，保留 v1.2.9 回退。未部署 OVH 或操作 81。回执保存在 D 盘 StarPT 发布暂存目录。
