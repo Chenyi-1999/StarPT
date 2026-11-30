@@ -1,3 +1,25 @@
+<!--
+From Uiverse.io by elijahgummer - https://uiverse.io/elijahgummer/friendly-wombat-2
+MIT License, Copyright (c) Farrel Putra - https://x.com/farrelput/status/1788771619344920729
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+-->
 <template>
   <section
     class="settings-card glass-card glass-rounded glass-transparent-header glass-transparent-body layout-panel"
@@ -90,7 +112,7 @@
           >
             <span class="panel-order__rank" aria-hidden="true">{{ index + 1 }}</span>
             <div class="panel-order__heading">
-              <label class="panel-order__toggle">
+              <label class="panel-order__toggle" :class="{ 'layout-visibility': pluginCards }">
                 <input
                   :id="panelControlId(panel)"
                   type="checkbox"
@@ -99,6 +121,7 @@
                   :aria-label="`显示${panelLabel(panel)}`"
                   @change="setPanelVisibility(panel, ($event.target as HTMLInputElement).checked)"
                 />
+                <span v-if="pluginCards" class="layout-visibility__indicator" aria-hidden="true" />
                 <span class="panel-order__name" :title="panelLabel(panel)">{{
                   panelLabel(panel)
                 }}</span>
@@ -146,14 +169,6 @@
                 :enabled="home.plugins.get(cardById.get(panel)!.plugin_id)?.enabled === true"
                 @update="updateCard"
               />
-              <el-button
-                v-if="panel !== 'automation'"
-                text
-                type="danger"
-                :disabled="saving"
-                @click="removeCard(panel)"
-                >从布局移除</el-button
-              >
             </div>
           </li>
           <li
@@ -161,7 +176,7 @@
             :key="plugin.id + '/' + definition.id"
             class="panel-order__row panel-order__row--available"
           >
-            <label class="panel-order__toggle">
+            <label class="panel-order__toggle layout-visibility">
               <input
                 type="checkbox"
                 :checked="false"
@@ -169,13 +184,14 @@
                 :aria-label="`显示${definition.title}`"
                 @change="enableAvailableCard(plugin, definition)"
               />
+              <span class="layout-visibility__indicator" aria-hidden="true" />
               <span class="panel-order__name">{{ definition.title }}</span>
             </label>
             <span class="panel-order__priority">已隐藏</span>
           </li>
         </ol>
         <p v-if="availableCards.length && cardLimitReached" class="layout-help">
-          首页最多保存 {{ cardLimit }} 张插件任务卡。移除一个卡片实例后可添加新的卡片。
+          首页最多保存 {{ cardLimit }} 张插件任务卡。
         </p>
         <p v-if="dirty" class="layout-help layout-help--pending">有未保存的布局更改。</p>
       </template>
@@ -372,14 +388,6 @@ function updateCard(updated: HomeCardInstance) {
   clearSaveFeedback()
 }
 
-function removeCard(id: PanelID) {
-  draftCards.value = draftCards.value.filter((card) => card.id !== id)
-  draftOrder.value = draftOrder.value.filter((panel) => panel !== id)
-  draftHidden.value = draftHidden.value.filter((panel) => panel !== id)
-  openPreferences.value = openPreferences.value.filter((panel) => panel !== id)
-  clearSaveFeedback()
-}
-
 async function saveLayout() {
   if (!dirty.value || saving.value) return
   saving.value = true
@@ -556,6 +564,81 @@ onMounted(loadLayout)
 .panel-order__toggle input:focus-visible {
   outline: 2px solid var(--star-accent);
   outline-offset: 3px;
+}
+
+.layout-visibility {
+  position: relative;
+}
+
+.layout-visibility input {
+  position: absolute;
+  inset-inline-start: 0;
+  z-index: 1;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.layout-visibility__indicator {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid #6e8dbb;
+  border-radius: 4px;
+  background: var(--star-surface);
+}
+
+.layout-visibility__indicator::before {
+  position: absolute;
+  inset: 0;
+  background: #234479;
+  box-shadow:
+    inset 0 1px 2px #496eab,
+    inset 0 -2px 3px #142c54;
+  content: '';
+  transform: translateY(100%);
+  transition: transform 0.3s ease-in-out;
+}
+
+.layout-visibility__indicator::after {
+  position: absolute;
+  inset: 1px auto auto 4px;
+  width: 4px;
+  height: 8px;
+  border: solid white;
+  border-width: 0 2px 2px 0;
+  box-sizing: content-box;
+  content: '';
+  opacity: 0;
+  transform: rotate(45deg);
+  transition: opacity 0.15s ease-in-out;
+}
+
+.layout-visibility input:checked + .layout-visibility__indicator::before {
+  transform: translateY(0);
+}
+
+.layout-visibility input:checked + .layout-visibility__indicator::after {
+  opacity: 1;
+  transition-delay: 0.1s;
+}
+
+.layout-visibility input:focus-visible + .layout-visibility__indicator {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 3px;
+}
+
+.layout-visibility input:disabled + .layout-visibility__indicator {
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .layout-visibility .layout-visibility__indicator::before,
+  .layout-visibility .layout-visibility__indicator::after {
+    transition: none;
+  }
 }
 
 .panel-order__row--available .panel-order__toggle {

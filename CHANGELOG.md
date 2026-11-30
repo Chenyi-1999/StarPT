@@ -1354,3 +1354,11 @@
 - 更新 compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 的版本标识至 v1.2.8，并提交 152 验证的 webui/dist。首次桌面和移动端验证发现 320 与 390 像素下截断卡名，调整后以 1440、390、320 像素复验。Prettier、ESLint、31 个 Go 测试包、13 项前端测试、类型检查及 Vite 构建通过。隔离容器真实 ZIP、鉴权、布局及资源验证通过。
 - 152 已部署 ptmove-nexus:1.2.8，镜像 ID sha256:bc13d62874bce214e14c7001f636738d475836c024235ea4b961f0dda9d13b57。公网健康、权限、资源、挂载及 Pull Hub 通过。回退镜像 ptmove-nexus:1.2.7 和原 Compose 保留。未运行真实刷流、发种，未部署 OVH 或操作 81。
 - 截至本条记录 Git 提交、推送和发行待完成。Gitee 既有两版占用 798098759 字节，剩余不足以容纳本版完整镜像，保留历史附件。分发状态另记。
+
+## PTM-20261130-TASK-CARD-VISIBILITY-129-152 — 2026-11-30T20:39:01+08:00 — Codex /root、inline_card_settings，深蓝复选框及卡片显隐
+
+- LayoutPanelEditor.vue 移除「从布局移除」按钮及对应草稿删除方法。复选框控制首页显隐，保存后保留卡片的顺序、宽度和筛选。设置入口继续位于卡名右侧。
+- 首页显隐复选框改用 16×16 像素深蓝视觉及滑动动画，勾选显示白色对勾，原生输入保留点击、键盘焦点、禁用态及减少动效。按用户提供的要求注明 Uiverse 来源和原作者 MIT 许可。做种检索布局继续使用原生样式。
+- 更新 compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 的版本标识至 v1.2.9，并提交 152 验证的 webui/dist。Prettier、ESLint、31 个 Go 测试包、13 项前端测试、类型检查、Vite 构建及 152 隔离容器实包验证通过。Playwright 以 1440、390 和 320 像素核对尺寸、蓝底白勾、动效、键盘、设置按钮独立、保存后显隐及数据保留。
+- 152 已部署 ptmove-nexus:1.2.9，镜像 ID sha256:a272445f09a351996e52f9e7cf2670e8ef0fd72c7815ea777d2e948944a90c55。公网健康、权限、界面资源、持久挂载及 Pull Hub 通过。回退镜像 ptmove-nexus:1.2.8 及切换前 Compose 已保留。未运行真实刷流、发种，未部署 OVH 或操作 81。
+- 截至本条记录 Git 提交、推送和发行待完成。此版本集成 v1.2.7 和 v1.2.8 的布局改动，优先分发本版完整镜像；Gitee 历史附件保持原样，分发结果另记。
