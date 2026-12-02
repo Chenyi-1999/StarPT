@@ -646,7 +646,8 @@ func (s *AutomationService) Tick(ctx context.Context) {
 			}
 			continue
 		}
-		if !v.Enabled && !task.Explicit {
+		readbackOnly := task.State == repository.AutomationStateDuplicateCleanup && !task.BatchDuplicate && task.DuplicateCleanupAttempted
+		if !v.Enabled && !task.Explicit && !readbackOnly {
 			continue
 		}
 		switch task.State {
@@ -663,6 +664,9 @@ func (s *AutomationService) Tick(ctx context.Context) {
 		_ = s.repo.Release(task.ID, token)
 	}
 	if enabled {
+		if v.Enabled {
+			s.processDuplicateSourceCleanups(ctx)
+		}
 		s.processAutomationBatches(ctx, v)
 	}
 }

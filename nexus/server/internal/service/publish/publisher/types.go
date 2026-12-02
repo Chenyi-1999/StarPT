@@ -42,7 +42,8 @@ type PublishResult struct {
 	PublishURL        string
 	DirectDownloadURL string
 
-	IsExistingTorrent bool
+	IsExistingTorrent  bool
+	DuplicateConfirmed bool
 
 	UploadFormFields map[string]string
 

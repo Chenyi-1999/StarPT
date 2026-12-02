@@ -232,15 +232,24 @@ func SourceRejection(c Candidate) []string {
 
 // Evaluate 校验源站资格、目标缺失和完整种子信息，任一条件不满足则拒绝。
 func Evaluate(c Candidate, s Settings) Candidate {
+	return evaluate(c, s, true)
+}
+
+// EvaluateForPublishReceipt 校验源站资格及种子规则，目标站重复由发布回执判定。
+func EvaluateForPublishReceipt(c Candidate, s Settings) Candidate {
+	return evaluate(c, s, false)
+}
+
+func evaluate(c Candidate, s Settings, requireTargetCheck bool) Candidate {
 	c.Reasons = SourceRejection(c)
 	if len(c.Reasons) > 0 && len(c.Torrent) == 0 {
 		// 源站已确定排除，且读取器未访问种子下载或目标查重地址。
 		c.Eligible = false
 		return c
 	}
-	if !c.DuplicateKnown {
+	if requireTargetCheck && !c.DuplicateKnown {
 		c.Reasons = append(c.Reasons, "目标查重未知")
-	} else if c.Duplicate {
+	} else if requireTargetCheck && c.Duplicate {
 		c.Reasons = append(c.Reasons, "目标已有种子")
 	}
 	if c.Size < int64(s.MinSizeGiB*float64(GiB)) || c.Size > int64(s.MaxSizeGiB*float64(GiB)) {

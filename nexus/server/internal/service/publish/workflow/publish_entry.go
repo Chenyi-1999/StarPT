@@ -118,7 +118,7 @@ func ExecutePublish(input PublishExecutionInput, deps PublishExecutionDeps) (map
 			Message: "发布种子与源站已核验记录不符，已停止发布；请重新抓取源站资料",
 		}), 409
 	}
-	publishURL, directDownloadURL, logs, isExistingTorrent, uploadFormFields, publishErr := publishToTarget(
+	publishURL, directDownloadURL, logs, isExistingTorrent, duplicateConfirmed, uploadFormFields, publishErr := publishToTarget(
 		targetInfo,
 		uploadData,
 		torrentPath,
@@ -326,6 +326,7 @@ func ExecutePublish(input PublishExecutionInput, deps PublishExecutionDeps) (map
 		"auto_edit_executed":  autoEditExecuted,
 		"auto_edit_result":    autoEditResult,
 		"is_existing_torrent": isExistingTorrent,
+		"duplicate_confirmed": duplicateConfirmed,
 	}, 200
 }
 

@@ -36,6 +36,12 @@ var reHTMLTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 // 失败场景：HTTP 请求失败、服务端返回错误等；若站点仅提示“种子已存在”但未返回详情页，将按已存在成功处理。
 // 副作用：发起 HTTP 请求并读取响应正文。
 func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile []byte, fileName string, formFields map[string]string, beforeUpload ...func() error) (string, bool, string, error) {
+	publishURL, existing, _, detail, err := TryUploadTorrentWithReceipt(uploadURL, baseURL, cookie, fileField, torrentFile, fileName, formFields, beforeUpload...)
+	return publishURL, existing, detail, err
+}
+
+// TryUploadTorrentWithReceipt 描述站点是否给出可用于退种的明确重复回执。
+func TryUploadTorrentWithReceipt(uploadURL, baseURL, cookie, fileField string, torrentFile []byte, fileName string, formFields map[string]string, beforeUpload ...func() error) (string, bool, bool, string, error) {
 	detailLines := []string{
 		fmt.Sprintf("正在上传种子文件..."),
 		fmt.Sprintf("上传端点: %s (文件字段: %s)", strings.TrimSpace(uploadURL), strings.TrimSpace(fileField)),
@@ -55,15 +61,15 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 	part, createFileErr := writer.CreateFormFile(fileField, fileName)
 	if createFileErr != nil {
 		detailLines = append(detailLines, fmt.Sprintf("构建上传表单失败: %v", createFileErr))
-		return "", false, buildDetail(), createFileErr
+		return "", false, false, buildDetail(), createFileErr
 	}
 	if _, err := part.Write(torrentFile); err != nil {
 		detailLines = append(detailLines, fmt.Sprintf("写入种子内容失败: %v", err))
-		return "", false, buildDetail(), err
+		return "", false, false, buildDetail(), err
 	}
 	if err := writer.Close(); err != nil {
 		detailLines = append(detailLines, fmt.Sprintf("封装上传请求失败: %v", err))
-		return "", false, buildDetail(), err
+		return "", false, false, buildDetail(), err
 	}
 
 	contentType := writer.FormDataContentType()
@@ -77,7 +83,7 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 		req, buildErr := http.NewRequest(http.MethodPost, uploadURL, requestBody)
 		if buildErr != nil {
 			detailLines = append(detailLines, fmt.Sprintf("创建 HTTP 请求失败: %v", buildErr))
-			return "", false, buildDetail(), buildErr
+			return "", false, false, buildDetail(), buildErr
 		}
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -87,7 +93,7 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 		for _, guard := range beforeUpload {
 			if guard != nil {
 				if guardErr := guard(); guardErr != nil {
-					return "", false, "上传前授权检查未通过", guardErr
+					return "", false, false, "上传前授权检查未通过", guardErr
 				}
 			}
 		}
@@ -98,7 +104,7 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 
 		detailLines = append(detailLines, fmt.Sprintf("请求失败 (第 %d/%d 次): %v", attempt, uploadNetworkRetryAttempts, err))
 		if !ShouldRetryUploadNetworkError(err) || attempt >= uploadNetworkRetryAttempts {
-			return "", false, buildDetail(), err
+			return "", false, false, buildDetail(), err
 		}
 
 		backoff := time.Duration(attempt) * 2 * time.Second
@@ -106,10 +112,23 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 		time.Sleep(backoff)
 	}
 	if err != nil {
-		return "", false, buildDetail(), err
+		return "", false, false, buildDetail(), err
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	if isNovaHDUpload(uploadURL, baseURL) {
+		publishURL, existing, receiptErr := readNovaHDUploadReceipt(resp)
+		detailLines = append(detailLines, fmt.Sprintf("响应状态: %d", resp.StatusCode))
+		switch {
+		case receiptErr != nil:
+			detailLines = append(detailLines, receiptErr.Error())
+		case existing:
+			detailLines = append(detailLines, "NovaHD 确认种子已存在")
+		default:
+			detailLines = append(detailLines, "NovaHD 确认发布成功")
+		}
+		return publishURL, existing, existing && receiptErr == nil, buildDetail(), receiptErr
+	}
+	respBody, readErr := io.ReadAll(resp.Body)
 	bodyText := string(respBody)
 
 	isExisting := looksLikeExistingTorrent(bodyText)
@@ -124,6 +143,13 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 	if responseDetail != "" {
 		detailLines = append(detailLines, fmt.Sprintf("站点响应摘要: %s", responseDetail))
 	}
+
+	if readErr == nil {
+		if detail, confirmed := confirmedPublicDuplicate(baseURL, uploadURL, location, resp.StatusCode, respBody); confirmed {
+			detailLines = append(detailLines, "目标站确认种子已存在")
+			return detail, true, true, buildDetail(), nil
+		}
+	}
 	if hasExistingFlagInLocation(location) {
 		isExisting = true
 	}
@@ -134,7 +160,7 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 	if location != "" {
 		if publishURL := NormalizePublishURLWithOfferSupport(baseURL, location); publishURL != "" && isValidPublishedDetailURL(publishURL) {
 			detailLines = append(detailLines, fmt.Sprintf("解析详情页: %s", publishURL))
-			return publishURL, isExisting, buildDetail(), nil
+			return publishURL, isExisting, false, buildDetail(), nil
 		}
 	}
 
@@ -143,31 +169,31 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 			err = errLikelyLoginPage
 			appendUploadRawResponse(&detailLines, bodyText)
 			detailLines = append(detailLines, fmt.Sprintf("尝试结论: %v", err))
-			return "", isExisting, buildDetail(), err
+			return "", isExisting, false, buildDetail(), err
 		}
 		if strings.Contains(bodyText, "已存在") || strings.Contains(strings.ToLower(bodyText), "already exists") {
 			if publishURL := ExtractPublishURLFromText(baseURL, bodyText); publishURL != "" && isValidPublishedDetailURL(publishURL) {
 				detailLines = append(detailLines, fmt.Sprintf("解析详情页: %s", publishURL))
-				return publishURL, true, buildDetail(), nil
+				return publishURL, true, false, buildDetail(), nil
 			}
 			detailLines = append(detailLines, "尝试结论: 目标站点提示种子已存在，但未返回详情链接，按已存在处理")
-			return "", true, buildDetail(), nil
+			return "", true, false, buildDetail(), nil
 		}
 		if looksLikeUploadFailurePage(bodyText) {
 			err = fmt.Errorf("站点返回上传失败页面")
 			appendUploadRawResponse(&detailLines, bodyText)
 			detailLines = append(detailLines, fmt.Sprintf("尝试结论: %v", err))
-			return "", isExisting, buildDetail(), err
+			return "", isExisting, false, buildDetail(), err
 		}
 		if looksLikeUploadFormPage(bodyText) {
 			err = fmt.Errorf("站点返回上传表单页面，可能是字段缺失、校验未通过或会话状态异常")
 			appendUploadRawResponse(&detailLines, bodyText)
 			detailLines = append(detailLines, fmt.Sprintf("尝试结论: %v", err))
-			return "", isExisting, buildDetail(), err
+			return "", isExisting, false, buildDetail(), err
 		}
 		if publishURL := ExtractPublishURLFromText(baseURL, bodyText); publishURL != "" && isValidPublishedDetailURL(publishURL) {
 			detailLines = append(detailLines, fmt.Sprintf("解析详情页: %s", publishURL))
-			return publishURL, isExisting, buildDetail(), nil
+			return publishURL, isExisting, false, buildDetail(), nil
 		}
 	}
 
@@ -177,7 +203,7 @@ func TryUploadTorrent(uploadURL, baseURL, cookie, fileField string, torrentFile 
 	err = fmt.Errorf("HTTP %d 上传失败: %s", resp.StatusCode, responseDetail)
 	appendUploadRawResponse(&detailLines, bodyText)
 	detailLines = append(detailLines, fmt.Sprintf("尝试结论: %v", err))
-	return "", isExisting, buildDetail(), err
+	return "", isExisting, false, buildDetail(), err
 }
 
 // ShouldRetryUploadNetworkError 判断上传请求错误是否属于可重试的网络异常。

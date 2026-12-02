@@ -110,7 +110,7 @@ func (e *automationTargetCheckError) Error() string {
 	return "发布前无法确认目标站查重结果"
 }
 
-// prepareAutomationQueue 在任何上传标记前重新校验站点冻结、完整下载、限制和目标缺失。
+// prepareAutomationQueue 在任何上传标记前重新校验站点冻结、完整下载、资格及目标站要求。
 func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTask, nativeContext publishworkflow.Context) error {
 	if s == nil || s.automation == nil {
 		return errors.New("自动化服务未初始化")
@@ -194,8 +194,11 @@ func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTas
 	}
 	// 本任务的完整下载已核实，源站因此显示已下载是预期状态。
 	candidate.PreviouslyDownloaded = false
-	if state := automationTargetCheckState(candidate, task, snapshot.Settings); state != "" {
-		return &automationTargetCheckError{state: state}
+	usePublishReceipt := tp.UsesPublishReceiptForDuplicates()
+	if !usePublishReceipt {
+		if state := automationTargetCheckState(candidate, task, snapshot.Settings); state != "" {
+			return &automationTargetCheckError{state: state}
+		}
 	}
 	if err != nil {
 		return errors.New("发布前只读检查失败")
@@ -203,7 +206,11 @@ func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTas
 	if !candidate.RestrictionsKnown {
 		return errors.New("无法确认源站转种权限，已停止发布")
 	}
-	candidate = policy.Evaluate(candidate, snapshot.Settings)
+	if usePublishReceipt {
+		candidate = policy.EvaluateForPublishReceipt(candidate, snapshot.Settings)
+	} else {
+		candidate = policy.Evaluate(candidate, snapshot.Settings)
+	}
 	if !candidate.Eligible {
 		return errors.New("发布前候选已不符合规则：" + strings.Join(candidate.Reasons, "；"))
 	}
@@ -245,6 +252,11 @@ func (s *MigrateService) automationPublishOutcome(queue repository.PublishQueueT
 // automationSafeResult 只保存可公开的结构化发布证据，避免复制原生结果内的下载 passkey 或正文日志。
 func (s *MigrateService) automationSafeResult(queue repository.PublishQueueTask, result map[string]any) map[string]any {
 	safe := map[string]any{"success": result["success"], "is_existing_torrent": result["is_existing_torrent"], "message": "自动发布已尝试，完整结果以原生日志和目标核对为准"}
+	if existing, _ := result["is_existing_torrent"].(bool); existing {
+		if confirmed, _ := result["duplicate_confirmed"].(bool); confirmed {
+			safe["duplicate_confirmed"] = true
+		}
+	}
 	if s.automation == nil {
 		return safe
 	}

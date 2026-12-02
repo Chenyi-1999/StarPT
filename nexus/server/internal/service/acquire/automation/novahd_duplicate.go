@@ -55,6 +55,11 @@ func isNovaHD(p Profile) bool {
 	return strings.EqualFold(strings.TrimRight(p.BaseURL, "/"), novaHDOrigin)
 }
 
+// UsesPublishReceiptForDuplicates 标记在提交时以发布回执判断重复的目标站。
+func (p Profile) UsesPublishReceiptForDuplicates() bool {
+	return isNovaHD(p)
+}
+
 // novaHDDuplicate 依实际搜索范围及完整载荷判定。未识别页面或未比较完的可能版本
 // 保持未知；织梦的辅种链接只用于定位可验证的 NovaHD 种子。
 func (s *Scanner) novaHDDuplicate(ctx context.Context, source, target Profile, cookie string, sourceDoc *html.Node, candidate policy.Candidate) (known, duplicate bool) {

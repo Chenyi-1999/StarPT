@@ -26,7 +26,7 @@ func publishTorrentToTarget(
 	sourceSiteNickname string,
 	findSiteNicknameByGroup func(releaseGroup string) (string, error),
 	beforeUpload ...func() error,
-) (string, string, string, bool, map[string]string, error) {
+) (string, string, string, bool, bool, map[string]string, error) {
 	targetName := strings.TrimSpace(toStringAny(targetInfo["nickname"], toStringAny(targetInfo["site"], "目标站点")))
 	logLines := []string{
 		fmt.Sprintf("--- [步骤2] 开始发布种子到 %s ---", targetName),
@@ -83,18 +83,20 @@ func publishTorrentToTarget(
 	if publishErr != nil {
 		appendLog(fmt.Sprintf("发布结果：发布到 %s 失败: %v", targetName, publishErr))
 		appendLog("--- [步骤2] 任务执行完毕 ---")
-		return "", "", strings.Join(logLines, "\n"), result.IsExistingTorrent, result.UploadFormFields, publishErr
+		return "", "", strings.Join(logLines, "\n"), result.IsExistingTorrent, false, result.UploadFormFields, publishErr
 	}
 
 	if os.Getenv("UPLOAD_TEST_MODE") == "true" {
 		appendLog(fmt.Sprintf("发布结果：发布到 %s 成功 (测试模式)", targetName))
+	} else if result.IsExistingTorrent && strings.EqualFold(siteCode, "novahd") {
+		appendLog(fmt.Sprintf("发布结果：%s 确认种子已存在", targetName))
 	} else if result.IsExistingTorrent {
 		appendLog(fmt.Sprintf("发布结果：种子已存在于 %s，已自动更新信息", targetName))
 	} else {
 		appendLog(fmt.Sprintf("发布结果：成功发布到 %s", targetName))
 	}
 	appendLog("--- [步骤2] 任务执行完毕 ---")
-	return result.PublishURL, result.DirectDownloadURL, strings.Join(logLines, "\n"), result.IsExistingTorrent, result.UploadFormFields, nil
+	return result.PublishURL, result.DirectDownloadURL, strings.Join(logLines, "\n"), result.IsExistingTorrent, result.DuplicateConfirmed, result.UploadFormFields, nil
 }
 
 // resolvePublishMainTitle 生成目标站点实际发布时使用的主标题。

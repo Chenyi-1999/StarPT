@@ -97,6 +97,29 @@ func TestPolicyUnknownChecksCannotBecomeEligible(t *testing.T) {
 	}
 }
 
+func TestPublishReceiptPolicyStillRequiresSourceEvidence(t *testing.T) {
+	settings := Defaults()
+	valid := Candidate{
+		ID: "40", Official: true, RestrictionsKnown: true, Allowed: true,
+		Size: GiB, InfoHash: strings.Repeat("a", 40), Torrent: []byte("metadata"), Seeders: 3,
+	}
+	if !EvaluateForPublishReceipt(valid, settings).Eligible || Evaluate(valid, settings).Eligible {
+		t.Fatal("only receipt-based publishing can proceed without a target search")
+	}
+	for _, removeEvidence := range []func(*Candidate){
+		func(c *Candidate) { c.RestrictionsKnown = false },
+		func(c *Candidate) { c.Allowed = false },
+		func(c *Candidate) { c.Torrent = nil },
+		func(c *Candidate) { c.Size = 0 },
+	} {
+		candidate := valid
+		removeEvidence(&candidate)
+		if EvaluateForPublishReceipt(candidate, settings).Eligible {
+			t.Fatalf("invalid source was allowed to reach upload: %+v", candidate)
+		}
+	}
+}
+
 func TestOfficialEpisodeDownloadedAndTargetAbsenceAreMandatory(t *testing.T) {
 	settings := Defaults()
 	settings.PreferOfficial, settings.TargetAbsentPriority = false, false

@@ -160,8 +160,8 @@ func (s *Scanner) Inspect(ctx context.Context, source, target Profile, sourceCoo
 	return s.inspect(ctx, source, target, sourceCookie, targetCookie, sourceListingEntry{id: id}, inspectDownload)
 }
 
-// InspectForPublish 在任务自己的完整下载之后复核源站与目标站，保留已下载标记给调用方。
-// 它允许已跟踪任务读取完整证据，仍按相同的官种、分集和禁转规则拒绝候选。
+// InspectForPublish 复核已完成任务的源站资格和载荷。按发布回执判重的目标不再查询搜索页。
+// 它允许已跟踪任务读取完整证据，保留源站的已下载标记给调用方。
 func (s *Scanner) InspectForPublish(ctx context.Context, source, target Profile, sourceCookie, targetCookie, id string) (policy.Candidate, error) {
 	return s.inspect(ctx, source, target, sourceCookie, targetCookie, sourceListingEntry{id: id}, inspectPublish)
 }
@@ -253,6 +253,9 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 	c.InfoHash = meta.InfoHash
 	if c.Title == "" {
 		c.Title = meta.Name
+	}
+	if stage == inspectPublish && target.UsesPublishReceiptForDuplicates() {
+		return c, nil
 	}
 	if isNovaHD(target) {
 		c.DuplicateKnown, c.Duplicate = s.novaHDDuplicate(ctx, source, target, targetCookie, doc, c)

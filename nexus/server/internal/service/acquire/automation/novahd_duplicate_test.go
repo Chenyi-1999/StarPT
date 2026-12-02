@@ -193,7 +193,7 @@ func TestNovaHDDuplicateRequiresComparablePayloadAndLimitsGetOnlyChecks(t *testi
 	}
 }
 
-func TestNovaHDReadOnlyDuplicateCheckUsedByScanAndBothRechecks(t *testing.T) {
+func TestNovaHDReadOnlyDuplicateCheckUsedBeforeDownload(t *testing.T) {
 	source := testProfile("https://source.example.com")
 	source.OfficialGroups = []string{"ZmWeb"}
 	target := testProfile(novaHDOrigin)
@@ -227,21 +227,18 @@ func TestNovaHDReadOnlyDuplicateCheckUsedByScanAndBothRechecks(t *testing.T) {
 	if err != nil || len(rows) != 1 || !rows[0].Eligible {
 		t.Fatalf("scan result=%+v error=%v", rows, err)
 	}
-	for _, inspect := range []func(context.Context, Profile, Profile, string, string, string) (policy.Candidate, error){
-		scanner.Inspect, scanner.InspectForPublish,
-	} {
-		candidate, err := inspect(ctx, source, target, "source-session", "target-session", "5")
-		if err != nil || !candidate.DuplicateKnown || candidate.Duplicate {
-			t.Fatalf("recheck result=%+v error=%v", candidate, err)
-		}
+	candidate, err := scanner.Inspect(ctx, source, target, "source-session", "target-session", "5")
+	if err != nil || !candidate.DuplicateKnown || candidate.Duplicate {
+		t.Fatalf("predownload result=%+v error=%v", candidate, err)
 	}
-	if searches != 3 {
-		t.Fatalf("NovaHD searches = %d, expected 3", searches)
+	candidate, err = scanner.InspectForPublish(ctx, source, target, "source-session", "target-session", "5")
+	if err != nil || candidate.DuplicateKnown || !policy.EvaluateForPublishReceipt(candidate, policy.Defaults()).Eligible || searches != 2 {
+		t.Fatalf("publish source result=%+v error=%v searches=%d", candidate, err, searches)
 	}
 }
 
-// TestZmPTUsesDirectNovaHDChecksAtEveryStage 覆盖候选、下载前与发布前的目标站只读证据。
-func TestZmPTUsesDirectNovaHDChecksAtEveryStage(t *testing.T) {
+// TestZmPTPreservesSourceChecksBeforeNovaHDPublish 覆盖下载前查重与发布前的源站校验。
+func TestZmPTPreservesSourceChecksBeforeNovaHDPublish(t *testing.T) {
 	const sourceID = "5"
 	source := testProfile("https://zmpt.cc")
 	source.OfficialGroups = []string{"ZmWeb"}
@@ -306,12 +303,12 @@ func TestZmPTUsesDirectNovaHDChecksAtEveryStage(t *testing.T) {
 	}
 	targetBody = novaFixturePage(novaFixtureQuery, novaFixtureResults(novaFixtureRow("details.php?id=17", novaFixtureSourceTitle)))
 	candidate, err = scanner.InspectForPublish(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || !candidate.DuplicateKnown || !candidate.Duplicate || targetSearches != 5 {
-		t.Fatalf("publish check missed a target duplicate added after download: candidate=%+v error=%v searches=%d", candidate, err, targetSearches)
+	if err != nil || candidate.DuplicateKnown || candidate.Duplicate || targetSearches != 4 || !policy.EvaluateForPublishReceipt(candidate, settings).Eligible {
+		t.Fatalf("publish inspection should use source evidence only: candidate=%+v error=%v searches=%d", candidate, err, targetSearches)
 	}
 	sourceFlags += zmptTestTag("禁转")
-	candidate, err = scanner.Inspect(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || !candidate.RestrictionsKnown || candidate.Allowed || len(candidate.Torrent) != 0 || targetSearches != 5 {
+	candidate, err = scanner.InspectForPublish(ctx, source, target, "source-session", "target-session", sourceID)
+	if err != nil || !candidate.RestrictionsKnown || candidate.Allowed || len(candidate.Torrent) != 0 || targetSearches != 4 {
 		t.Fatalf("source-restricted torrent proceeded to target inspection: candidate=%+v error=%v", candidate, err)
 	}
 }

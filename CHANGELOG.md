@@ -1419,3 +1419,14 @@
 - 独立审查后补上停用下载器缓存回退、缺失的无扩展名路径防止错读同名文件、未能安全恢复 BDInfo 路径时明确提示。对应回归在 migrationflow/mediainfo_refresh_path_test.go 和 processing/media/refresh_flow_missing_test.go。compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 更新至 v1.2.12。
 - OVH 运行健康、公网和回环 HTTP 200、SQLite quick_check 通过，容器未重启。三条旧转种仍因目标查重未确认停在待核对，未提交上传。北洋园 RSS 原有循环启用。只读检查没有改动 OVH 数据及设置，未访问 81。
 - 本条记录时已完成独立代码复核，最终 152 构建、部署、OVH 目录挂载与发行结果另记。
+## PTM-20261203-NOVAHD-RECEIPT-1212 — 2026-12-03T00:23:00+08:00 — Codex /root、novahd_reply_impl、all_duplicate_cleanup_impl、duplicate_retire_design，NovaHD 发布回执与全部重复退种
+
+- acquire/automation、processing/automation、migrationflow 和 publish 改为资料齐备的 NovaHD 自动任务直接使用可信上传回执，保留源站权限、下载完整性、载荷和单次上传围栏。明确重复不计成功，未知结果等待核对。
+- automation_duplicate_source_repository.go、automation_duplicate_source.go 和已有自动流程收集冻结计划中的所有目标状态。全部确认为重复且 qB 任务归属、路径、原始 Tracker 均吻合时，只删除源任务并保留文件；拒绝通用搜索提示和弱回执。自动退种最多提交一次。
+- AutomationSettings.vue、文档、已构建前端和 Docker 版本更新至 v1.2.12。152 的 13 项前端测试、Vue 类型检查和 Vite 构建通过。Windows 的 migrationflow、downloaderclient 以及扫描、策略、NovaHD 发布定向测试通过，历史仓库维护测试受 SQLite 临时文件锁影响，以 152 Linux 全量重验。
+- 本条记录时 v1.2.12 待提交、推送、全量验收及发行。OVH 仅核对了五条指定任务及文件身份，未提交种子和退种。未操作 81。
+
+## PTM-20261203-NOVAHD-RECEIPT-1213 — 2026-12-03T00:29:00+08:00 — Codex /root，合入 MediaInfo 修复并调整发布版本
+
+- 并行的 MediaInfo 修复已先发布 v1.2.12。上述退种候选在 152 通过 Linux 全量测试、离线镜像健康、鉴权、成功计数及真实静态资源校验。部署前置检查发现运行版本已升级，正式服务没有被本次候选重启。已核对并恢复 152 的 v1.2.12 镜像标签指向 MediaInfo 正式产物，候选单独标记。
+- 保留 MediaInfo 修复、原有历史记录以及前述退种改动，compose.starpt.yaml、Dockerfile.ptmove、fork_update.go 更新至 v1.2.13。待在 152 用同一提交重建和验收，随后发布并部署 OVH。OVH 的五条任务尚未执行提交或退种。未操作 81。

@@ -68,6 +68,10 @@ func (s *AutomationService) authorizeAutomationStage(task repository.AutomationT
 
 // advanceTask 只编排获取、完整下载、原生处理和原子队列交接，底层解析在各自分层实现。
 func (s *AutomationService) advanceTask(ctx context.Context, task repository.AutomationTask) {
+	if task.State == repository.AutomationStateDuplicateCleanup && !task.BatchDuplicate {
+		s.verifyDuplicateSourceCleanup(task)
+		return
+	}
 	var snapshot automationSnapshot
 	if json.Unmarshal([]byte(task.Snapshot), &snapshot) != nil {
 		s.failTask(task, "任务快照无效", false)

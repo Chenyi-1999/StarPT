@@ -140,7 +140,7 @@ func PublishPublic(input PublishInput) (PublishResult, error) {
 	fileField := "file"
 	appendLog(fmt.Sprintf("上传尝试: %s (文件字段: %s)", uploadURL, fileField))
 
-	publishURL, existing, attemptDetail, attemptErr := publishuploader.TryUploadTorrent(
+	publishURL, existing, duplicateConfirmed, attemptDetail, attemptErr := publishuploader.TryUploadTorrentWithReceipt(
 		uploadURL,
 		baseURL,
 		cookie,
@@ -153,10 +153,11 @@ func PublishPublic(input PublishInput) (PublishResult, error) {
 	appendLog(attemptDetail)
 	if attemptErr == nil {
 		return PublishResult{
-			PublishURL:        publishURL,
-			IsExistingTorrent: existing,
-			UploadFormFields:  formFields,
-			AttemptDetailLog:  buildDetail(),
+			PublishURL:         publishURL,
+			IsExistingTorrent:  existing,
+			DuplicateConfirmed: duplicateConfirmed,
+			UploadFormFields:   formFields,
+			AttemptDetailLog:   buildDetail(),
 		}, nil
 	}
 

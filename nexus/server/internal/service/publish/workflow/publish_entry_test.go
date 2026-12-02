@@ -62,12 +62,12 @@ func TestPublishChecksSourceBeforePublisherAndFollowUp(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			uploads, adds := 0, 0
-			publishToTarget = func(_ map[string]any, _ map[string]any, _ string, actual []byte, _ string, _ func(string) (string, error), _ ...func() error) (string, string, string, bool, map[string]string, error) {
+			publishToTarget = func(_ map[string]any, _ map[string]any, _ string, actual []byte, _ string, _ func(string) (string, error), _ ...func() error) (string, string, string, bool, bool, map[string]string, error) {
 				uploads++
 				if !bytes.Equal(raw, actual) {
 					t.Fatal("publisher did not receive the exact bytes checked")
 				}
-				return "https://target.example.com/details.php?id=2", "", "", true, nil, nil
+				return "https://target.example.com/details.php?id=2", "", "", true, true, nil, nil
 			}
 			input := PublishExecutionInput{
 				TargetSite:        "target",
@@ -90,7 +90,7 @@ func TestPublishChecksSourceBeforePublisherAndFollowUp(t *testing.T) {
 				if status != 409 || result["source_restriction_status"] != test.status || result["pre_check"] != true || uploads != 0 || adds != 0 {
 					t.Fatalf("status=%d uploads=%d adds=%d result=%v", status, uploads, adds, result)
 				}
-			} else if status != 200 || result["is_existing_torrent"] != true || uploads != 1 || adds != 1 {
+			} else if status != 200 || result["is_existing_torrent"] != true || result["duplicate_confirmed"] != true || uploads != 1 || adds != 1 {
 				t.Fatalf("status=%d uploads=%d adds=%d result=%v", status, uploads, adds, result)
 			}
 		})
