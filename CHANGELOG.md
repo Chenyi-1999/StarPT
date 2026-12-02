@@ -1390,3 +1390,10 @@
 - AutomationSettings.vue、API_CONTRACT.md、STARPT_GUIDE.md 与已验证的前端产物同步说明和界面。compose.starpt.yaml、Dockerfile.ptmove、fork_update.go 更新至 v1.2.11。
 - 152 Linux 网络隔离验证全量 Go 测试和服务端构建通过，覆盖旧任务、原生目标校验、重复和待核对回执、多目标去重计数。前端 Prettier、ESLint、Vue 类型检查、13 项测试和 Vite 构建通过。Windows 全量数据层有六项既有维护测试受 SQLite 临时文件锁影响，152 对应全量测试通过。
 - 本条记录时待提交、推送、实包验收与发行。未触发真实下载、转种、发布或部署 OVH，未操作 81。运行镜像与分发状态随后记录。
+
+## PTM-20261202-AUTOMATION-SUCCESS-1211-CUTOVER — 2026-12-02T20:16:30+08:00 — Codex /root，152 实包验收与部署回执
+
+- 152 隔离容器验证匿名访问被拒绝、登录后设置及待发布接口可读、4 项下载和 2 项在途分别展示。同一源种在两个目标站的成功回执只计一次，已有种子和仅核对做种不计，实包前端无 IYUU 设置文案。
+- 152 已部署 ptmove-nexus:1.2.11，镜像 ID sha256:2b1b26f28b858cea432f6b651f05cd8f7d623630a320abcaee7942788f62ce1a。回环与公网 18120 健康检查及插件资源通过，原配置、挂载、端口、Pull Hub、停用的调度和自动发布保持原样。原 Compose 和 v1.2.10 回退镜像已保留。未触发真实下载、转种或发种，未部署 OVH 或操作 81。
+- 152 独立校验 9 个镜像层和 15 个 OCI blob，重新载入同一归档后镜像 ID 一致。归档 455868943 字节，SHA-256 5f65edc885394f6ea2afb7c5b3dbb854fe974e10705642a9f83f6cd29bde1b5e。只将回执和校验文件传回本机 D 盘发布暂存目录。
+- 功能提交及 v1.2.11 标签 d0ee87ed80d24a7c037816f409a0fd568779646b 已同步 GitHub 和 Gitee。API_CONTRACT.md 同步修正织梦预览和下载前的目标站原生查重文案。GitHub 发行附件上传中，Gitee 镜像独立分发受现有附件额度限制，最终状态随后记录。
