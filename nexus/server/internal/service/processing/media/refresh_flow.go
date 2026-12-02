@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -23,6 +24,9 @@ type RefreshMediainfoDeps struct {
 	ParseSeedID     func(seedID string) (string, string, string, error)
 	StartBDInfoTask func(seedID string, force bool) (string, error)
 
+	// ResolveMissingLocation 通过下载器核对当前草稿的哈希，只在保存路径缺失时调用。
+	ResolveMissingLocation func(hash, downloaderID string) (MediaRefreshLocation, error)
+
 	// FetchProxyMediaInfo 允许在本机无法访问媒体文件时，通过盒子代理远程提取 MediaInfo。
 	// 参数/返回：downloaderID 为下载器 ID，remotePath 为盒子侧真实路径；contentName 用于多文件时辅助选取；返回探测结果。
 	// 失败场景：代理不可达/返回异常时应返回 Success=false，并设置 StatusCode/Message 供上层判断是否继续回退。
@@ -32,6 +36,14 @@ type RefreshMediainfoDeps struct {
 	TranslateDownloaderPath func(downloaderID string, savePath string) string
 
 	AfterPersist func(hash, torrentID, siteName string, row map[string]any, savePath string, torrentName string, mediainfo string)
+}
+
+// MediaRefreshLocation 保存由下载器按哈希核对的保存目录及独立内容路径。
+type MediaRefreshLocation struct {
+	DownloaderID string
+	SavePath     string
+	TorrentName  string
+	ContentPath  string
 }
 
 // ProxyMediaInfoProbe 描述盒子代理媒体信息提取的探测结果。
@@ -48,7 +60,7 @@ type ProxyMediaInfoProbe struct {
 
 // RefreshMediainfoAsync 执行媒体信息刷新：优先蓝光判定转 BDInfo，否则回退 MediaInfo 提取并写库。
 // 参数/返回：payload 为刷新请求参数；repo 与 deps 注入外部能力；返回接口响应与状态码。
-// 失败场景：缺少 seed_id/save_path、目标文件定位失败、MediaInfo 提取失败、BDInfo 启动失败。
+// 失败场景：标识无效、下载器未确认文件、媒体提取或 BDInfo 启动失败。
 // 副作用：可能更新数据库 mediainfo 字段，或启动异步 BDInfo 任务。
 func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, deps RefreshMediainfoDeps) (map[string]any, int) {
 	logModule := strings.TrimSpace(deps.LogModule)
@@ -78,6 +90,7 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 	if deps.ParseSeedID != nil {
 		hash, torrentID, siteName, parseErr = deps.ParseSeedID(seedID)
 	}
+	var seedRow map[string]any
 	if fillMissing {
 		if repo == nil || deps.ParseSeedID == nil || parseErr != nil {
 			return map[string]any{"success": false, "message": "无法定位当前草稿的媒体资料"}, 400
@@ -86,6 +99,7 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 		if err != nil {
 			return map[string]any{"success": false, "message": "无法读取当前草稿的媒体资料"}, 404
 		}
+		seedRow = row
 		for _, report := range []string{currentMediainfo, toStringWithDefault(row["mediainfo"], "")} {
 			if HasUsableMediaReport(report) {
 				return draftMediaReport(report, "已使用现有媒体信息")
@@ -100,30 +114,57 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 		}
 	}
 
-	if (savePath == "" || torrentName == "") && parseErr == nil && repo != nil {
-		logx.Infof(logModule, "尝试参数回填：seed_id=%s save_path_empty=%t torrent_name_empty=%t", seedID, savePath == "", torrentName == "")
-		if row, rowErr := repo.GetSeedParameterByKey(hash, torrentID, siteName); rowErr == nil {
+	var rowErr error
+	if (savePath == "" || torrentName == "") && deps.ParseSeedID != nil && parseErr == nil && repo != nil {
+		if seedRow == nil {
+			seedRow, rowErr = repo.GetSeedParameterByKey(hash, torrentID, siteName)
+		}
+		if rowErr == nil {
 			if savePath == "" {
-				savePath = strings.TrimSpace(toStringWithDefault(row["save_path"], ""))
+				savePath = strings.TrimSpace(toStringWithDefault(seedRow["save_path"], ""))
 			}
 			if torrentName == "" {
-				torrentName = strings.TrimSpace(toStringWithDefault(row["name"], ""))
+				torrentName = strings.TrimSpace(toStringWithDefault(seedRow["name"], ""))
 			}
-			logx.Infof(logModule, "参数回填完成：seed_id=%s save_path=%s torrent_name=%s", seedID, savePath, torrentName)
 		} else {
 			logx.Warnf(logModule, "参数回填失败：seed_id=%s 数据库读取失败 err=%v", seedID, rowErr)
 		}
 	}
 
+	// 缺失路径的维护草稿必须先核对记录身份，再使用下载器验证的内容位置。
+	exactPath := ""
 	if savePath == "" {
-		logx.Errorf(logModule, "参数校验失败：seed_id=%s 缺少 save_path", seedID)
-		return map[string]any{"success": false, "message": "缺少 save_path 参数"}, 400
+		if deps.ResolveMissingLocation == nil || deps.ParseSeedID == nil || parseErr != nil {
+			return map[string]any{"success": false, "message": "缺少视频路径，无法定位这条种子，请重新打开维护记录后重试"}, 400
+		}
+		if rowErr != nil || len(seedRow) == 0 {
+			return map[string]any{"success": false, "message": "无法读取当前维护记录，请重新打开后重试"}, 404
+		}
+		location, err := deps.ResolveMissingLocation(hash, downloaderID)
+		if err != nil {
+			logx.Warnf(logModule, "下载器视频定位失败：seed_id=%s err=%v", seedID, err)
+			return map[string]any{"success": false, "message": err.Error()}, 422
+		}
+		if location.SavePath == "" || location.ContentPath == "" || location.DownloaderID == "" {
+			return map[string]any{"success": false, "message": "qB 未提供可核验的视频路径"}, 422
+		}
+		savePath = location.SavePath
+		torrentName = location.TorrentName
+		downloaderID = location.DownloaderID
+		exactPath = location.ContentPath
+		if strings.EqualFold(filepath.Ext(exactPath), ".iso") {
+			return recoveredPathBDInfoRequired()
+		}
 	}
 
 	// 优先尝试盒子代理远程提取 MediaInfo：适用于 downloader.use_proxy=true 且本机不挂载媒体目录的场景。
 	// 注意：此处使用原始 save_path 作为 remote_path 候选，避免被本地路径映射污染。
+	proxyFailed := false
 	if deps.FetchProxyMediaInfo != nil && strings.TrimSpace(downloaderID) != "" {
-		remoteCandidates := buildRemotePathCandidates(savePath, torrentName, contentName)
+		remoteCandidates := []string{exactPath}
+		if exactPath == "" {
+			remoteCandidates = buildRemotePathCandidates(savePath, torrentName, contentName)
+		}
 		for _, remoteCandidate := range remoteCandidates {
 			probe := deps.FetchProxyMediaInfo(downloaderID, remoteCandidate, contentName)
 			if probe.StatusCode == 0 {
@@ -131,6 +172,9 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 				break
 			}
 			if probe.Success && probe.IsBDMV {
+				if exactPath != "" {
+					return recoveredPathBDInfoRequired()
+				}
 				if fillMissing {
 					return draftBDInfoRequired()
 				}
@@ -164,6 +208,10 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 			}
 			if probe.Success && strings.TrimSpace(probe.MediaInfo) != "" {
 				mediainfoText := strings.TrimSpace(probe.MediaInfo)
+				if exactPath != "" && !HasUsableMediaReport(mediainfoText) {
+					proxyFailed = true
+					break
+				}
 				if fillMissing {
 					return draftMediaReport(mediainfoText, "已从下载器获取 MediaInfo")
 				}
@@ -190,6 +238,7 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 					},
 				}, 200
 			}
+			proxyFailed = true
 			if probe.StatusCode >= 400 {
 				logx.Warnf(logModule, "盒子代理提取失败：seed_id=%s remote_path=%s status=%d message=%s", seedID, remoteCandidate, probe.StatusCode, strings.TrimSpace(probe.Message))
 				// 对于 400（路径不存在/未找到视频文件）继续尝试下一个候选；其他错误直接回退本地逻辑。
@@ -203,21 +252,30 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 		}
 	}
 
-	translatedSavePath := savePath
+	mediaPath := savePath
+	if exactPath != "" {
+		mediaPath = exactPath
+	}
+	translatedPath := mediaPath
 	if deps.TranslateDownloaderPath != nil {
-		translatedSavePath = strings.TrimSpace(deps.TranslateDownloaderPath(downloaderID, savePath))
+		if mapped := strings.TrimSpace(deps.TranslateDownloaderPath(downloaderID, mediaPath)); mapped != "" {
+			translatedPath = mapped
+		}
 	}
-	if translatedSavePath == "" {
-		translatedSavePath = savePath
-	}
-	logx.Infof(
-		logModule,
-		"路径映射完成：seed_id=%s original_save_path=%s translated_save_path=%s",
-		seedID, savePath, translatedSavePath,
-	)
+	logx.Infof(logModule, "路径映射完成：seed_id=%s media_path=%s translated_path=%s", seedID, mediaPath, translatedPath)
 
-	isBluray, detectedPath := DetectBlurayDiscByCandidates(translatedSavePath, torrentName, contentName)
+	var isBluray bool
+	var detectedPath string
+	if exactPath == "" {
+		isBluray, detectedPath = DetectBlurayDiscByCandidates(translatedPath, torrentName, contentName)
+	} else {
+		// 路径来自 qB 时，仅在当前内容目录检查原盘标记。
+		isBluray, detectedPath = detectBlurayDiscAtPath(translatedPath), translatedPath
+	}
 	if isBluray {
+		if exactPath != "" {
+			return recoveredPathBDInfoRequired()
+		}
 		if fillMissing {
 			return draftBDInfoRequired()
 		}
@@ -251,9 +309,24 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 	}
 	logx.Infof(logModule, "蓝光判定未命中：seed_id=%s resolved_path=%s action=提取MediaInfo", seedID, detectedPath)
 
-	targetResult, err := ResolveMediaTargetByCandidates(translatedSavePath, torrentName, contentName, logModule)
+	var targetResult *ResolvedMediaTarget
+	var err error
+	if exactPath == "" {
+		targetResult, err = ResolveMediaTargetByCandidates(translatedPath, torrentName, contentName, logModule)
+	} else {
+		if _, err = os.Stat(translatedPath); err == nil {
+			targetResult, err = ResolveMediaTargetForPath(translatedPath, logModule)
+		}
+	}
 	if err != nil {
-		logx.Errorf(logModule, "定位媒体文件失败：seed_id=%s translated_save_path=%s err=%v", seedID, translatedSavePath, err)
+		logx.Errorf(logModule, "定位媒体文件失败：seed_id=%s translated_path=%s err=%v", seedID, translatedPath, err)
+		if exactPath != "" {
+			message := "qB 已确认种子的位置，但 StarPT 读不到对应视频，请检查下载目录映射、挂载和读取权限"
+			if proxyFailed {
+				message = "下载器媒体客户端未能读取对应视频，请检查客户端连接、目录挂载和读取权限"
+			}
+			return map[string]any{"success": false, "message": message}, 422
+		}
 		return map[string]any{"success": false, "message": err.Error()}, 400
 	}
 	defer func() {
@@ -269,6 +342,9 @@ func RefreshMediainfoAsync(payload map[string]any, repo RefreshMediainfoRepo, de
 	}
 	if fillMissing {
 		return draftMediaReport(mediainfoText, "已获取本地 MediaInfo")
+	}
+	if exactPath != "" && !HasUsableMediaReport(mediainfoText) {
+		return map[string]any{"success": false, "message": "媒体工具未返回完整报告"}, 422
 	}
 
 	_, seedUpdatesValue := persistMediainfoAndCollectUpdates(seedID, parseErr, repo, deps, hash, torrentID, siteName, savePath, torrentName, mediainfoText, logModule)
@@ -307,6 +383,11 @@ func draftMediaReport(report, message string) (map[string]any, int) {
 // draftBDInfoRequired 保留已有原盘资料和任务，原盘专用入口负责启动分析。
 func draftBDInfoRequired() (map[string]any, int) {
 	return map[string]any{"success": false, "message": "检测到蓝光原盘，请在媒体信息页使用「重新获取」启动 BDInfo"}, 422
+}
+
+// recoveredPathBDInfoRequired 保留原盘资料，当前 BDInfo 入口需先完成种子路径索引。
+func recoveredPathBDInfoRequired() (map[string]any, int) {
+	return map[string]any{"success": false, "message": "已找到蓝光原盘，请先在种子列表刷新下载器数据，再重新打开维护提取 BDInfo，也可手动填写报告"}, 422
 }
 
 func buildRemotePathCandidates(savePath, torrentName, contentName string) []string {

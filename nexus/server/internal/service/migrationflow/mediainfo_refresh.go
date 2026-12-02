@@ -1,7 +1,9 @@
 package migrationflow
 
 import (
+	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
@@ -28,6 +30,9 @@ func (s *MigrateService) refreshMediainfoAsync(payload map[string]any) (map[stri
 			LogModule:       mediainfoRefreshLogModule,
 			ParseSeedID:     processingpersist.ParseSeedID,
 			StartBDInfoTask: s.startBDInfoTask,
+			ResolveMissingLocation: func(hash, selectedID string) (processingmedia.MediaRefreshLocation, error) {
+				return s.resolveMissingMediaRefreshLocation(rootConfig, hash, selectedID)
+			},
 			FetchProxyMediaInfo: func(downloaderID, remotePath, contentName string) processingmedia.ProxyMediaInfoProbe {
 				trimmedID := strings.TrimSpace(downloaderID)
 				trimmedPath := strings.TrimSpace(remotePath)
@@ -141,6 +146,78 @@ func (s *MigrateService) refreshMediainfoAsync(payload map[string]any) (map[stri
 			},
 		},
 	)
+}
+
+// resolveMissingMediaRefreshLocation 只根据已存在草稿的哈希查询 qB，不沿用表单目录或同名资源。
+func (s *MigrateService) resolveMissingMediaRefreshLocation(root map[string]any, hash, selectedID string) (processingmedia.MediaRefreshLocation, error) {
+	var location processingmedia.MediaRefreshLocation
+	hash = strings.ToLower(strings.TrimSpace(hash))
+	if !maintenanceTorrentHashPattern.MatchString(hash) {
+		return location, errors.New("维护记录没有可核验的种子哈希，请重新读取源种子资料或手动填写 MediaInfo")
+	}
+	id, err := s.mediaRefreshDownloaderID(root, hash, selectedID)
+	if err != nil {
+		return location, err
+	}
+	downloader, err := downloaderclient.FromConfig(root, id)
+	if err != nil || downloader.Type != "qbittorrent" {
+		return location, errors.New("这条种子没有可用的 qB 下载器配置，请检查下载器设置")
+	}
+	status, err := downloader.TorrentStatus(hash)
+	if err != nil {
+		return location, errors.New("无法核对这条种子的 qB 状态，请检查下载器连接后重试")
+	}
+	if !status.Found || !strings.EqualFold(status.Hash, hash) {
+		return location, errors.New("qB 中找不到这条种子，请核对文件是否仍在，或手动填写 MediaInfo")
+	}
+	if !status.ProgressKnown || status.Progress != 1 || status.AmountLeft != 0 {
+		return location, errors.New("qB 尚未确认这条种子已完整下载，请下载完成后重试")
+	}
+	contentPath, err := preparedMediaPath(status)
+	if err != nil {
+		return location, err
+	}
+	return processingmedia.MediaRefreshLocation{
+		DownloaderID: id, SavePath: path.Clean(status.SavePath), TorrentName: status.Name, ContentPath: contentPath,
+	}, nil
+}
+
+// mediaRefreshDownloaderID 优先使用同哈希的缓存归属，旧草稿可回退到已选或唯一可用 qB。
+func (s *MigrateService) mediaRefreshDownloaderID(root map[string]any, hash, selectedID string) (string, error) {
+	isEnabledQB := func(id string) bool {
+		d, err := downloaderclient.FromConfig(root, id)
+		return err == nil && d.Type == "qbittorrent"
+	}
+	if selectedID != "" {
+		if id, err := s.repo.FindMaintenanceMediaDownloader(hash, selectedID); err == nil && isEnabledQB(id) {
+			return id, nil
+		}
+	}
+	if id, err := s.repo.FindMaintenanceMediaDownloader(hash, ""); err == nil && isEnabledQB(id) {
+		return id, nil
+	}
+	if selectedID != "" && isEnabledQB(selectedID) {
+		return selectedID, nil
+	}
+	rows, _ := root["downloaders"].([]any)
+	unique := ""
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		id := strings.TrimSpace(toStringAny(row["id"]))
+		if id == "" {
+			continue
+		}
+		if isEnabledQB(id) {
+			if unique != "" && id != unique {
+				return "", errors.New("无法确认这条种子所属的下载器，请在种子列表刷新下载器数据后重试")
+			}
+			unique = id
+		}
+	}
+	if unique == "" {
+		return "", errors.New("没有可用的 qB 下载器，请检查下载器设置，或手动填写 MediaInfo")
+	}
+	return unique, nil
 }
 
 func toStringAny(value any) string {

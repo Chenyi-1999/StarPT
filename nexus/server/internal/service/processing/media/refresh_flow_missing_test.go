@@ -2,6 +2,9 @@ package media
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -66,5 +69,58 @@ func TestFillMissingMediaInfoKeepsDraftCacheAndSupportsProxyExtraction(t *testin
 				t.Fatal("expected a usable report")
 			}
 		})
+	}
+}
+
+// TestFillMissingMediaInfoPathLookupUsesDraftReportsFirst 确保路径为空时仍优先复用报告和简介引用。
+func TestFillMissingMediaInfoPathLookupUsesDraftReportsFirst(t *testing.T) {
+	quote, err := os.ReadFile("../../acquire/extract/testdata/mediainfo-quote-without-general.bbcode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const report = "General\nFormat : Matroska\nDuration : 90 min\n\nVideo\nFormat : HEVC\nWidth : 3840 pixels\n\nAudio\nFormat : AAC"
+	for name, row := range map[string]map[string]any{
+		"已有报告": {"mediainfo": report},
+		"简介引用": {"body": string(quote)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := &missingReportRepo{row: row}
+			result, status := RefreshMediainfoAsync(map[string]any{"seed_id": "draft", "fill_missing": true}, repo, RefreshMediainfoDeps{
+				ParseSeedID: func(string) (string, string, string, error) { return "hash", "id", "site", nil },
+				ResolveMissingLocation: func(_, _ string) (MediaRefreshLocation, error) {
+					t.Fatal("可用媒体报告不应触发下载器路径核对")
+					return MediaRefreshLocation{}, nil
+				},
+			})
+			if status != 200 || repo.reads != 1 || repo.writes != 0 || !HasUsableMediaReport(toStringWithDefault(result["mediainfo"], "")) {
+				t.Fatalf("unexpected result: %+v status=%d reads=%d writes=%d", result, status, repo.reads, repo.writes)
+			}
+		})
+	}
+}
+
+// TestRefreshMediainfoRecoveredPathDoesNotScanSharedParent 验证找不到已核对视频时不向共用目录回退。
+func TestRefreshMediainfoRecoveredPathDoesNotScanSharedParent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "specific.mkv"), []byte("unrelated data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const remoteFile = "/remote/downloads/specific"
+	const remoteSave = "/remote/downloads"
+	repo := &missingReportRepo{row: map[string]any{"name": "old name"}}
+	result, status := RefreshMediainfoAsync(map[string]any{"seed_id": "draft"}, repo, RefreshMediainfoDeps{
+		ParseSeedID: func(string) (string, string, string, error) { return "hash", "id", "site", nil },
+		ResolveMissingLocation: func(_, _ string) (MediaRefreshLocation, error) {
+			return MediaRefreshLocation{DownloaderID: "qb", SavePath: remoteSave, TorrentName: "name", ContentPath: remoteFile}, nil
+		},
+		TranslateDownloaderPath: func(id, target string) string {
+			if id != "qb" || target != remoteFile {
+				t.Fatalf("映射非已核对的路径 id=%s path=%s", id, target)
+			}
+			return filepath.Join(dir, "specific")
+		},
+	})
+	if status != 422 || !strings.Contains(toStringWithDefault(result["message"], ""), "挂载和读取权限") || repo.writes != 0 {
+		t.Fatalf("unexpected result: %+v status=%d writes=%d", result, status, repo.writes)
 	}
 }

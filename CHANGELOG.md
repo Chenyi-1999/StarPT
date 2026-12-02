@@ -1411,3 +1411,11 @@
 - #11229 获得 NovaHD #229238 的成功回执，计入 2026-12 成功数一次。qB 复校到 100%，登记目标核对后任务进入 succeeded，NovaHD Tracker 正常且目标正在上传。#406209 由目标站查重确认已有。#262232、#27552、#307823 复查仍待确认，三条均无上传尝试。OVH 插件页显示本月已发布源资源 1/6。确认自动运行、自动发布及月度计划均恢复关闭，北洋园 RSS 仍启用。
 - OVH 归档旧 v1.2.6 发布包，ZIP 复读和发布包哈希通过。只清理已被替代的专属容器、镜像及已归档的文件。OVH 代码压缩备份轮换后保留 5 份，保留历史数据库快照和运行配置。新归档 SHA-256 bf7aab3eb15d2421746383bab0b7276b3e4ebd07302672a25975416682095e0c。
 - 152 与 OVH 公网健康检查确认 v1.2.11。版本及发行状态见前条，OVH 实际任务回执已写入 D 盘当前版本暂存目录。未操作 81。此次只追加 CHANGELOG.md 回执，本条写入时待提交和同步双仓。
+
+## PTM-20261203-MAINTENANCE-MEDIA-1212 — 2026-12-03T00:12:18+08:00 — Codex /root、repair_mediainfo_path、mediainfo_fix_review、ovh_starpt_audit_dec3，维护页按哈希恢复媒体路径
+
+- OVH v1.2.11 的日志确认 MediaInfo 重新获取在保存路径空白时两次返回 400。旧维护资料表没有保存路径字段，StarPT 种子索引为 0 条，直连 qB 有 236 条任务，其保存和内容路径均在 /mnt/data/01PTDoenLoad 下。旧 StarPT 容器只有 /app/data 挂载。截图中的标题片段只匹配织梦 #262232，这条记录已有报告。日志没有足够证据把两次请求绑定到该条。
+- 在 migrationflow/mediainfo_refresh.go、processing/media/refresh_flow.go 补齐旧草稿路径解析。路径缺失时核对已存在的维护记录和 qB 精确哈希，支持无索引但只有一个可用 qB 的情况。查询核对完成进度、独立内容路径和读取结果。现有报告及简介引用仍优先用于补全。手动重新获取成功后保存媒体字段，补全模式只回填表单。
+- 独立审查后补上停用下载器缓存回退、缺失的无扩展名路径防止错读同名文件、未能安全恢复 BDInfo 路径时明确提示。对应回归在 migrationflow/mediainfo_refresh_path_test.go 和 processing/media/refresh_flow_missing_test.go。compose.starpt.yaml、nexus/Dockerfile.ptmove、fork_update.go 更新至 v1.2.12。
+- OVH 运行健康、公网和回环 HTTP 200、SQLite quick_check 通过，容器未重启。三条旧转种仍因目标查重未确认停在待核对，未提交上传。北洋园 RSS 原有循环启用。只读检查没有改动 OVH 数据及设置，未访问 81。
+- 本条记录时已完成独立代码复核，最终 152 构建、部署、OVH 目录挂载与发行结果另记。
