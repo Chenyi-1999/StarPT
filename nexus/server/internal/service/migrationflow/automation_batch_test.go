@@ -3,29 +3,72 @@ package migrationflow
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/pt-nexus/server/internal/config"
 	"github.com/pt-nexus/server/internal/repository"
 	"github.com/pt-nexus/server/internal/service/downloaderclient"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 )
 
-// TestZmptBatchWaitsForAllDownloadsAndHandlesMixedEvidence exercises the persisted IYUU barrier.
-func TestZmptBatchWaitsForAllDownloadsAndHandlesMixedEvidence(t *testing.T) {
+type automationBatchDownloader struct {
+	automationFakeDownloader
+	statuses map[string]downloaderclient.AutomationTorrentStatus
+}
+
+func (d *automationBatchDownloader) TorrentStatus(hash string) (downloaderclient.AutomationTorrentStatus, error) {
+	d.calls++
+	return d.statuses[hash], nil
+}
+
+// TestZmptExplicitRunWorksWithoutIYUU 确认未配置 IYUU 也能为织梦登记冻结的执行任务。
+func TestZmptExplicitRunWorksWithoutIYUU(t *testing.T) {
 	s, db := automationFixture(t)
 	if err := db.Table("sites").Where("site = ?", "zmpt").Update("base_url", "https://zmpt.cc").Error; err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	s.cfg, err = config.NewManager(config.RuntimePaths{ConfigFile: filepath.Join(t.TempDir(), "config.json")})
+	target, err := s.profiles.Resolve("novahd")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.cfg.Save(map[string]any{"iyuu_token": "fixture-only"}); err != nil {
+	target.AnnounceHosts = []string{"announce.target.example.com"}
+	profileJSON, err := json.Marshal(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := repository.SiteProfileRow{ID: target.ID, Origin: target.BaseURL, Revision: target.Revision, JSON: string(profileJSON)}
+	if err := db.Create(&profile).Error; err != nil {
+		t.Fatal(err)
+	}
+	settings := map[string]any{"downloader_id": "qb-fixture", "save_path": "/fixture", "batch_size": 2}
+	if result, status := s.UpdateSettings(settings); status != 200 {
+		t.Fatalf("could not configure fixture: %d %+v", status, result)
+	}
+	d := &automationFakeDownloader{}
+	s.downloaderHook = func(string) (automationDownloader, error) { return d, nil }
+
+	result, status := s.Run(context.Background(), map[string]any{
+		"selected_ids": []string{"17"}, "preview_source_site": "zmpt", "preview_target_site": "novahd",
+	})
+	run, ok := result["run"].(repository.AutomationRun)
+	if status != 202 || !ok || !run.Execute || !run.Explicit || run.Status != "queued" {
+		t.Fatalf("expected executable queued run without any IYUU configuration: %d %+v", status, result)
+	}
+	var snapshot automationRunSnapshot
+	if err := json.Unmarshal([]byte(run.Snapshot), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if !usesAutomationBatches(snapshot.Route) || snapshot.Route.Settings.BatchSize != 2 ||
+		len(snapshot.SelectedIDs) != 1 || snapshot.SelectedIDs[0] != "17" || d.calls != 0 || d.adds != 0 {
+		t.Fatalf("expected frozen selection and batch size with no qB runtime changes: %+v", snapshot)
+	}
+}
+
+// TestZmptBatchWaitsForDownloadsAndResumesLegacyRows migrates waiting_batch without a lookup or a fabricated verdict.
+func TestZmptBatchWaitsForDownloadsAndResumesLegacyRows(t *testing.T) {
+	s, db := automationFixture(t)
+	if err := db.Table("sites").Where("site = ?", "zmpt").Update("base_url", "https://zmpt.cc").Error; err != nil {
 		t.Fatal(err)
 	}
 	settings := policy.Defaults()
@@ -35,7 +78,7 @@ func TestZmptBatchWaitsForAllDownloadsAndHandlesMixedEvidence(t *testing.T) {
 	rawSettings, _ := json.Marshal(settings)
 	now := time.Date(2026, 11, 20, 2, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
-	if err = s.repo.SaveSettings(string(rawSettings), false, now); err != nil {
+	if err := s.repo.SaveSettings(string(rawSettings), false, now); err != nil {
 		t.Fatal(err)
 	}
 	source, target, err := s.resolve(settings)
@@ -45,62 +88,70 @@ func TestZmptBatchWaitsForAllDownloadsAndHandlesMixedEvidence(t *testing.T) {
 	route := automationSnapshot{Settings: settings, Source: *source, Target: *target}
 	rawRun, _ := json.Marshal(automationRunSnapshot{Route: route})
 	rawRoute, _ := json.Marshal(route)
-	run := repository.AutomationRun{ID: "batch-fixture", Month: policy.Month(now), Execute: true, Status: "batch_active", Selected: 3, Snapshot: string(rawRun)}
+	run := repository.AutomationRun{ID: "batch-fixture", Month: policy.Month(now), Execute: true, Status: "batch_active", Selected: 5, Snapshot: string(rawRun)}
 	if err := s.repo.CreateRun(&run); err != nil {
 		t.Fatal(err)
 	}
-	for i, letter := range []string{"a", "b", "c"} {
-		state := repository.AutomationStateWaitingBatch
-		if i == 2 {
-			state = "downloading"
+	fake := &automationBatchDownloader{statuses: map[string]downloaderclient.AutomationTorrentStatus{}}
+	fake.complete = true
+	s.downloaderHook = func(id string) (automationDownloader, error) {
+		if id != settings.DownloaderID {
+			t.Fatalf("another downloader was used: %s", id)
 		}
+		return fake, nil
+	}
+	for letter, state := range map[string]string{
+		"a": repository.AutomationStateWaitingBatch, "b": repository.AutomationStateWaitingBatch, "c": "downloading",
+		"d": repository.AutomationStateDuplicateCleanup, "e": "needs_review",
+	} {
+		hash := strings.Repeat(letter, 40)
 		row := repository.AutomationTask{ID: letter, RunID: run.ID, Month: run.Month, State: state,
-			Source: source.ID, Target: target.ID, SourceID: letter, InfoHash: strings.Repeat(letter, 40),
-			DownloadAttempted: true, BatchCheck: true, Snapshot: string(rawRoute)}
-		if err = db.Create(&row).Error; err != nil {
+			Source: source.ID, Target: target.ID, SourceID: letter, InfoHash: hash, SavePath: settings.SavePath,
+			DownloadAttempted: true, BatchCheck: true, Snapshot: string(rawRoute), DownloaderID: settings.DownloaderID,
+			BatchRetryAt: now.Add(time.Hour).UnixMilli(), PublishAttempted: letter == "e"}
+		if letter == "d" {
+			row.BatchCheckedAt, row.BatchDuplicate = now.Add(-time.Hour).UnixMilli(), true
+		}
+		if err := db.Create(&row).Error; err != nil {
 			t.Fatal(err)
 		}
-	}
-	calls := 0
-	s.SetIYUUDuplicateLookup(func(_ context.Context, url string, hashes []string) (map[string]bool, error) {
-		calls++
-		if url != target.BaseURL || len(hashes) != 3 {
-			t.Fatalf("unexpected IYUU batch target or size: %s %v", url, hashes)
+		if letter == "a" || letter == "c" {
+			fake.statuses[hash] = downloaderclient.AutomationTorrentStatus{Found: true, Hash: hash, Progress: 1, ProgressKnown: true, SavePath: row.SavePath}
 		}
-		return map[string]bool{strings.Repeat("a", 40): true, strings.Repeat("b", 40): false}, nil
-	})
-	s.processIYUUBatches(context.Background(), settings)
-	if calls != 0 {
-		t.Fatal("IYUU queried before all downloads completed")
 	}
-	if err = db.Model(&repository.AutomationTask{}).Where("id = ?", "c").Update("state", repository.AutomationStateWaitingBatch).Error; err != nil {
+	s.processAutomationBatches(context.Background(), settings)
+	if fake.calls != 0 {
+		t.Fatal("batch source data was queried before all downloads ended")
+	}
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", "c").Update("state", repository.AutomationStateWaitingBatch).Error; err != nil {
 		t.Fatal(err)
 	}
-	s.processIYUUBatches(context.Background(), settings)
-	s.processIYUUBatches(context.Background(), settings)
-	if calls != 1 {
-		t.Fatalf("expected one batched lookup and backoff for unknown result, got %d", calls)
-	}
-	for id, state := range map[string]string{"a": repository.AutomationStateDuplicateCleanup, "b": "preparing", "c": repository.AutomationStateWaitingBatch} {
+	s.processAutomationBatches(context.Background(), settings)
+	for id, state := range map[string]string{"a": "preparing", "b": repository.AutomationStateWaitingBatch, "c": "preparing",
+		"d": repository.AutomationStateDuplicateCleanup, "e": "needs_review"} {
 		row, err := s.repo.Task(id)
-		if err != nil || row.State != state || (row.BatchCheckedAt > 0) != (id != "c") {
+		if err != nil || row.State != state || row.BatchDuplicate != (id == "d") ||
+			(row.BatchCheckedAt > 0) != (id == "d") || row.PublishAttempted != (id == "e") {
 			t.Fatalf("unexpected task %s state=%s checked=%d err=%v", id, row.State, row.BatchCheckedAt, err)
+		}
+		if id == "a" && row.BatchRetryAt != 0 {
+			t.Fatal("legacy retry timer was not cleared on handoff")
 		}
 	}
 	if pending, err := s.repo.BatchCleanupPending(run.ID, now); err != nil || !pending {
-		t.Fatalf("confirmed duplicate should be handled before other publishes: %v %v", pending, err)
+		t.Fatalf("confirmed historical duplicate should be handled before other publishes: %v %v", pending, err)
 	}
-	duplicate, err := s.repo.Claim("a", "cleanup-fixture", now)
+	duplicate, err := s.repo.Claim("d", "cleanup-fixture", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.finishBatchDuplicate(duplicate, route)
 	if pending, err := s.repo.BatchCleanupPending(run.ID, now); err != nil || pending {
-		t.Fatalf("handled duplicate should not delay supported publications: %v %v", pending, err)
+		t.Fatalf("handled duplicate should no longer delay other tasks: %v %v", pending, err)
 	}
 	var queued int64
-	if err := db.Model(&repository.PublishQueueTask{}).Count(&queued).Error; err != nil || queued != 0 {
-		t.Fatalf("batch check attempted publication before media preparation: %d %v", queued, err)
+	if err := db.Model(&repository.PublishQueueTask{}).Count(&queued).Error; err != nil || queued != 0 || fake.adds != 0 {
+		t.Fatalf("batch handoff attempted an external write: %d %v", queued, err)
 	}
 }
 

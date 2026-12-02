@@ -23,7 +23,7 @@ const (
 	AutomationStateWaitingTarget = "waiting_target"
 	// AutomationStateAlreadyExists 表示已确认目标站有对应种子，不会再上传。
 	AutomationStateAlreadyExists = "already_exists"
-	// AutomationStateWaitingBatch 等待同批完整下载的辅种查询。
+	// AutomationStateWaitingBatch 等待同批需要处理的源种完成下载。
 	AutomationStateWaitingBatch = "waiting_batch"
 	// AutomationStateDuplicateCleanup 已确认重复，等待处理本任务添加的源种子。
 	AutomationStateDuplicateCleanup = "duplicate_cleanup"
@@ -55,13 +55,14 @@ type AutomationRun struct {
 	LeaseUntil     int64   `json:"-"`
 }
 
-// AutomationQuota 保存下载预留统计及从任务状态核算的发种配额。
+// AutomationQuota 将确认发布数、在途占用与下载预留统计分开。
 type AutomationQuota struct {
-	Month     string `json:"month" gorm:"primaryKey;size:7"`
-	Count     int    `json:"count"`
-	Bytes     int64  `json:"bytes"`
-	Published int64  `json:"published" gorm:"-"`
-	Pending   int64  `json:"pending" gorm:"-"`
+	Month         string `json:"month" gorm:"primaryKey;size:7"`
+	DownloadCount int    `json:"download_count" gorm:"column:count"`
+	Bytes         int64  `json:"bytes"`
+	Count         int64  `json:"count" gorm:"-"`
+	Published     int64  `json:"published" gorm:"-"`
+	Pending       int64  `json:"pending" gorm:"-"`
 }
 
 // AutomationTask 保存自动任务状态与冻结的非秘密站点快照。发布尝试后禁止再次上传。
@@ -401,6 +402,7 @@ func (r *AutomationRepository) Quota(month string) (AutomationQuota, error) {
 		return row, err
 	}
 	row.Published, row.Pending, err = automationMonthUsage(r.db, month)
+	row.Count = row.Published
 	return row, err
 }
 
@@ -430,9 +432,6 @@ func (r *AutomationRepository) Claim(id, token string, now time.Time) (Automatio
 // Advance 匹配租约和预期状态后保存检查点，租约过期时拒绝写入。
 func (r *AutomationRepository) Advance(id, token, expected string, values map[string]any, now time.Time) error {
 	values["updated_at"] = now.UnixMilli()
-	if values["state"] == "succeeded" || (values["state"] == "needs_review" && (expected == "published" || expected == "seeding")) {
-		values["publish_confirmed_at"] = automationConfirmTime(now)
-	}
 	result := r.db.Model(&AutomationTask{}).
 		Where("id = ? AND lease_token = ? AND lease_until > ? AND state = ?", id, token, now.UnixMilli(), expected).
 		Where("(state IN ? OR EXISTS (?))", automationReconciliationStates, automationPluginEnabledQuery(r.db)).
@@ -562,7 +561,7 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", id).Error; err != nil {
 			return err
 		}
-		if (task.State != "failed" && task.State != AutomationStateWaitingTarget) || task.PublishAttempted || task.DuplicateCleanupAttempted {
+		if (task.State != "failed" && task.State != AutomationStateWaitingTarget) || task.PublishAttempted || task.BatchDuplicate || task.DuplicateCleanupAttempted {
 			return ErrAutomationFence
 		}
 		if task.State == "failed" && flags.MonthlyLimit > 0 {
@@ -589,7 +588,7 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 		}
 		if task.SourceTaskID != "" {
 			next = "preparing"
-			if task.BatchCheck && task.BatchCheckedAt <= 0 {
+			if task.BatchCheck {
 				next = AutomationStateWaitingBatch
 			}
 		}
@@ -634,7 +633,7 @@ func (r *AutomationRepository) Enqueue(task AutomationTask, queue *PublishQueueT
 			return err
 		}
 		result := tx.Model(&AutomationTask{}).Where("id = ? AND state = ? AND lease_token = ? AND lease_until > ? AND queue_id IS NULL AND publish_attempted = ?", task.ID, "ready", task.LeaseToken, now.UnixMilli(), false).
-			Where("(batch_check IS NULL OR batch_check = ? OR (batch_checked_at > 0 AND batch_duplicate = ?))", false, false).
+			Where("(batch_duplicate IS NULL OR batch_duplicate = ?)", false).
 			Updates(map[string]any{"queue_id": queue.ID, "state": "queued_publish", "lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
 		if result.Error != nil {
 			return result.Error
@@ -674,7 +673,7 @@ func (r *AutomationRepository) BeginPublishPrepared(queueID int64, now time.Time
 		if err := tx.First(&task, "queue_id = ?", queueID).Error; err != nil {
 			return err
 		}
-		if task.State != "queued_publish" || task.PublishAttempted || (task.BatchCheck && (task.BatchCheckedAt <= 0 || task.BatchDuplicate)) {
+		if task.State != "queued_publish" || task.PublishAttempted || task.BatchDuplicate {
 			return ErrAutomationFence
 		}
 		publishMonth := automationShanghaiMonth(now)
@@ -724,6 +723,9 @@ func (r *AutomationRepository) BeginPublishPrepared(queueID int64, now time.Time
 func (r *AutomationRepository) PublishOutcome(queueID int64, state, url, result string, now time.Time) error {
 	switch state {
 	case "published":
+		if strings.TrimSpace(url) == "" {
+			return ErrAutomationFence
+		}
 		return r.finishPublishQueue(queueID, true, state, PublishQueueStatusSuccess, "已发布，等待核验目标做种", url, result, now)
 	case AutomationStateAlreadyExists:
 		return r.finishPublishQueue(queueID, true, state, PublishQueueStatusExists, "目标站返回已有对应种子", url, result, now)
@@ -861,7 +863,7 @@ func isAutomationExistingResult(raw string) bool {
 
 // Reconcile 保存已验证的目标做种证据，不触发上传也不释放预留。
 func (r *AutomationRepository) Reconcile(id, url, result string, now time.Time) error {
-	res := r.db.Model(&AutomationTask{}).Where("id = ? AND state IN ?", id, []string{"needs_review", "published", "seeding"}).Updates(map[string]any{"state": "succeeded", "publish_confirmed_at": automationConfirmTime(now), "result_url": url, "result_json": result, "message": "已核对目标种子并确认完整做种", "updated_at": now.UnixMilli()})
+	res := r.db.Model(&AutomationTask{}).Where("id = ? AND state IN ?", id, []string{"needs_review", "published", "seeding"}).Updates(map[string]any{"state": "succeeded", "result_url": url, "result_json": result, "message": "已核对目标种子并确认完整做种", "updated_at": now.UnixMilli()})
 	if res.Error != nil {
 		return res.Error
 	}

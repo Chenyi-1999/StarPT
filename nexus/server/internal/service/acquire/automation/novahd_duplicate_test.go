@@ -240,23 +240,24 @@ func TestNovaHDReadOnlyDuplicateCheckUsedByScanAndBothRechecks(t *testing.T) {
 	}
 }
 
-func TestZmPTWidgetPrecheckAndNovaHDPublishRecheck(t *testing.T) {
+// TestZmPTUsesDirectNovaHDChecksAtEveryStage 覆盖候选、下载前与发布前的目标站只读证据。
+func TestZmPTUsesDirectNovaHDChecksAtEveryStage(t *testing.T) {
 	const sourceID = "5"
 	source := testProfile("https://zmpt.cc")
 	source.OfficialGroups = []string{"ZmWeb"}
 	target := testProfile(novaHDOrigin)
 	sourceTorrent := novaFixtureTorrent("zmpt.cc", "movie.mkv", "Zm", 7*policy.GiB)
 	targetTorrent := novaFixtureTorrent("pt.novahd.top", "movie.mkv", "Nova", 7*policy.GiB)
-	meta, err := acquirefetch.ParseTorrentMeta([]byte(sourceTorrent))
-	if err != nil {
-		t.Fatal(err)
-	}
-	widgetLookups, targetSearches := 0, 0
-	widgetResponse := `{"code":0,"message":"success","data":[]}`
+	targetSearches := 0
+	sourceFlags := zmptTestTag("官方")
+	targetBody := novaFixturePage(novaFixtureQuery, novaFixtureEmpty())
 	scanner := NewScanner()
 	scanner.Client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet {
 			t.Fatalf("inspection attempted a mutation: %s %s", req.Method, req.URL)
+		}
+		if strings.Contains(req.URL.Path, "/iyuu/") {
+			t.Fatalf("automatic inspection requested the legacy IYUU widget: %s", req.URL)
 		}
 		switch req.URL.Host {
 		case "zmpt.cc":
@@ -265,28 +266,20 @@ func TestZmPTWidgetPrecheckAndNovaHDPublishRecheck(t *testing.T) {
 				if req.URL.Query().Get("tag_id") != "3" {
 					t.Fatalf("source listing was not restricted to official torrents: %s", req.URL)
 				}
-				return zmptTestResponse(`<table class="torrents">` + zmptTestRowWithSeeders(sourceID, novaFixtureSourceTitle, zmptTestTag("官方"), "8") + `</table>`), nil
+				return zmptTestResponse(`<table class="torrents">` + zmptTestRowWithSeeders(sourceID, novaFixtureSourceTitle, sourceFlags, "8") + `</table>`), nil
 			case "/details.php":
 				return zmptTestResponse(zmptTestDetailWithTorrent(sourceID, novaFixtureSourceTitle, []byte(sourceTorrent))), nil
 			case "/download.php":
 				return zmptTestResponse(sourceTorrent), nil
-			case "/nodeapi/iyuu/getIyuuByInfoHash":
-				widgetLookups++
-				if req.URL.Query().Get("hash") != meta.InfoHash || req.Header.Get("Cookie") != "source-session" ||
-					req.Header.Get("X-Requested-With") != "XMLHttpRequest" || req.Header.Get("Referer") != "https://zmpt.cc/details.php?id="+sourceID {
-					t.Fatalf("widget lookup was not bound to the source hash and detail page: %+v", req)
-				}
-				return zmptTestResponse(widgetResponse), nil
 			}
 		case "pt.novahd.top":
+			if req.Header.Get("Cookie") != "target-session" {
+				t.Fatal("NovaHD inspection did not use the frozen target cookie")
+			}
 			switch req.URL.Path {
 			case "/torrents.php":
 				targetSearches++
-				if widgetLookups != 4 {
-					t.Fatalf("target search ran outside the publish recheck: widget=%d", widgetLookups)
-				}
-				return zmptTestResponse(novaFixturePage(novaFixtureQuery,
-					novaFixtureResults(novaFixtureRow("details.php?id=17", novaFixtureSourceTitle)))), nil
+				return zmptTestResponse(targetBody), nil
 			case "/details.php":
 				return zmptTestResponse(`<a href="/download.php?id=17">download</a>`), nil
 			case "/download.php":
@@ -297,31 +290,29 @@ func TestZmPTWidgetPrecheckAndNovaHDPublishRecheck(t *testing.T) {
 		return nil, nil
 	})
 	ctx := context.Background()
-	rows, err := scanner.Scan(ctx, source, target, "source-session", "target-session", "", policy.Defaults())
-	if err != nil || len(rows) != 1 || !rows[0].Eligible || !rows[0].DuplicateKnown || rows[0].Duplicate {
-		t.Fatalf("successful widget miss did not permit the original candidate flow: rows=%+v error=%v", rows, err)
-	}
-	if widgetLookups != 1 || targetSearches != 0 {
-		t.Fatalf("scan did not use only the source widget: widget=%d target=%d", widgetLookups, targetSearches)
+	settings := policy.Defaults()
+	rows, err := scanner.Scan(ctx, source, target, "source-session", "target-session", "", settings)
+	if err != nil || len(rows) != 1 || !rows[0].Eligible || !rows[0].DuplicateKnown || rows[0].Duplicate || targetSearches != 1 {
+		t.Fatalf("direct target absence was not recognized: rows=%+v error=%v searches=%d", rows, err, targetSearches)
 	}
 	candidate, err := scanner.Inspect(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || !candidate.DuplicateKnown || candidate.Duplicate || widgetLookups != 2 || targetSearches != 0 {
-		t.Fatalf("predownload check did not use the source widget: candidate=%+v error=%v widget=%d target=%d", candidate, err, widgetLookups, targetSearches)
+	if err != nil || !candidate.DuplicateKnown || candidate.Duplicate || targetSearches != 2 {
+		t.Fatalf("predownload check missed direct target absence: candidate=%+v error=%v searches=%d", candidate, err, targetSearches)
 	}
-	widgetResponse = `{"code":-1,"message":"timeout","data":null}`
+	targetBody = `<h1>Maintenance</h1>`
 	candidate, err = scanner.Inspect(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || candidate.DuplicateKnown || candidate.Duplicate || widgetLookups != 3 || targetSearches != 0 {
-		t.Fatalf("failed widget read did not leave predownload pending: known=%v duplicate=%v error=%v", candidate.DuplicateKnown, candidate.Duplicate, err)
+	if err != nil || candidate.DuplicateKnown || policy.Evaluate(candidate, settings).Eligible || targetSearches != 4 {
+		t.Fatalf("unknown target page did not leave predownload pending: known=%v eligible=%v error=%v searches=%d", candidate.DuplicateKnown, policy.Evaluate(candidate, settings).Eligible, err, targetSearches)
 	}
-	widgetResponse = `{"code":0,"data":[{"url":"https://pt.novahd.top/details.php?id=17","name":"NovaHD"}]}`
-	candidate, err = scanner.Inspect(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || !candidate.DuplicateKnown || !candidate.Duplicate || widgetLookups != 4 || targetSearches != 0 {
-		t.Fatalf("new widget hit was missed before download: known=%v duplicate=%v error=%v", candidate.DuplicateKnown, candidate.Duplicate, err)
-	}
-	widgetResponse = `{"code":0,"data":[]}`
+	targetBody = novaFixturePage(novaFixtureQuery, novaFixtureResults(novaFixtureRow("details.php?id=17", novaFixtureSourceTitle)))
 	candidate, err = scanner.InspectForPublish(ctx, source, target, "source-session", "target-session", sourceID)
-	if err != nil || !candidate.DuplicateKnown || !candidate.Duplicate || targetSearches != 1 {
-		t.Fatalf("publish check failed to catch a target duplicate added after download: candidate=%+v error=%v searches=%d", candidate, err, targetSearches)
+	if err != nil || !candidate.DuplicateKnown || !candidate.Duplicate || targetSearches != 5 {
+		t.Fatalf("publish check missed a target duplicate added after download: candidate=%+v error=%v searches=%d", candidate, err, targetSearches)
+	}
+	sourceFlags += zmptTestTag("禁转")
+	candidate, err = scanner.Inspect(ctx, source, target, "source-session", "target-session", sourceID)
+	if err != nil || !candidate.RestrictionsKnown || candidate.Allowed || len(candidate.Torrent) != 0 || targetSearches != 5 {
+		t.Fatalf("source-restricted torrent proceeded to target inspection: candidate=%+v error=%v", candidate, err)
 	}
 }
 

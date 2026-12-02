@@ -86,8 +86,7 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 	inspectedTitles := map[string]string{"500": "New smaller release", "501": "New larger release", "502": "Above Exact Bounds", "503": "Already on Target", "504": "Below Exact Bounds"}
 	sizes := map[string]int64{"500": 13 * policy.GiB / 2, "501": 53 * policy.GiB / 8, "502": 55 * policy.GiB / 8, "503": 51 * policy.GiB / 8, "504": 49 * policy.GiB / 8}
 	var requests []string
-	widgetRequests, targetRequests := 0, 0
-	knownHashes := map[string]string{}
+	targetRequests := 0
 	s := NewScanner()
 	s.Client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
 		requests = append(requests, req.URL.Host+req.URL.RequestURI())
@@ -99,16 +98,13 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 		switch {
 		case req.URL.Host == "target.example.com":
 			targetRequests++
-			t.Fatalf("candidate scan used target search before publish: %s", req.URL)
-		case req.URL.Host == "zmpt.cc" && req.URL.Path == "/nodeapi/iyuu/getIyuuByInfoHash":
-			widgetRequests++
-			if req.Header.Get("X-Requested-With") != "XMLHttpRequest" || knownHashes[req.URL.Query().Get("hash")] == "" {
-				t.Fatalf("widget request did not use a known source infohash and XHR header: %s", req.URL)
+			if req.URL.Path != "/torrents.php" || req.Header.Get("Cookie") != "target-cookie-fixture" {
+				t.Fatalf("candidate scan read an unexpected target path: %s", req.URL)
 			}
-			if knownHashes[req.URL.Query().Get("hash")] == "Already on Target" {
-				body = `{"code":0,"message":"success","data":[{"url":"https://target.example.com/details.php?id=123","name":"Target","icon":"https://icons.example.com/target.png"}]}`
+			if req.URL.Query().Get("search") == "Already on Target" {
+				body = `<a href="/details.php?id=123">Matching torrent</a>`
 			} else {
-				body = `{"code":0,"message":"success","data":[]}`
+				body = "<p>没有找到相关种子</p>"
 			}
 		case req.URL.Path == "/torrents.php":
 			q := req.URL.Query()
@@ -139,11 +135,6 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 			body = zmptTestDetailWithTorrent(id, inspectedTitles[id], []byte(zmptTestTorrent(sizes[id])))
 		case req.URL.Path == "/download.php" && sizes[id] > 0:
 			body = zmptTestTorrent(sizes[id])
-			meta, err := acquirefetch.ParseTorrentMeta([]byte(body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			knownHashes[meta.InfoHash] = inspectedTitles[id]
 		default:
 			t.Fatalf("read excluded or unexpected URL %s", req.URL)
 		}
@@ -171,8 +162,8 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 			t.Fatalf("exact size bounds not enforced for %s: %+v", id, candidate)
 		}
 	}
-	if n := len(requests); n != 18 || widgetRequests != 5 || targetRequests != 0 {
-		t.Fatalf("visited %d pages/details/torrents/widget lookups, widget=%d target=%d, want 18/5/0: %v", n, widgetRequests, targetRequests, requests)
+	if n := len(requests); n != 18 || targetRequests != 5 {
+		t.Fatalf("visited %d pages/details/torrents, including %d target searches, want 18 and 5: %v", n, targetRequests, requests)
 	}
 }
 
@@ -223,11 +214,6 @@ func TestZmptRereadsAccountProgressAtExecutionAndPublish(t *testing.T) {
 		case req.URL.Path == "/download.php":
 			torrentReads++
 			body = zmptTestTorrent(policy.GiB)
-		case req.URL.Path == "/nodeapi/iyuu/getIyuuByInfoHash":
-			if req.URL.Query().Get("hash") == "" || req.Header.Get("X-Requested-With") != "XMLHttpRequest" {
-				t.Fatalf("publish flow omitted the source widget hash lookup: %s", req.URL)
-			}
-			body = `{"code":0,"message":"success","data":[]}`
 		default:
 			t.Fatalf("unexpected URL %s", req.URL)
 		}
@@ -348,12 +334,12 @@ func TestZmptInspectFallsBackToDetailSeedersWhenListingCountIsMissing(t *testing
 		switch {
 		case req.URL.Path == "/details.php":
 			body = zmptTestDetailWithTorrent("1", "Fallback-ZmWeb", []byte(zmptTestTorrent(policy.GiB)))
+		case req.URL.Host == "target.example.com" && req.URL.Path == "/torrents.php":
+			body = "<p>没有找到相关种子</p>"
 		case req.URL.Path == "/torrents.php":
 			body = `<table class="torrents">` + zmptTestRowNoSeeders("1", "Fallback-ZmWeb", zmptTestTag("官方")) + `</table>`
 		case req.URL.Path == "/download.php":
 			body = zmptTestTorrent(policy.GiB)
-		case req.URL.Path == "/nodeapi/iyuu/getIyuuByInfoHash":
-			body = `{"code":0,"message":"success","data":[]}`
 		default:
 			t.Fatalf("unexpected URL %s", req.URL)
 		}

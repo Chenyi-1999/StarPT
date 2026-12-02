@@ -215,7 +215,7 @@ func automationPublishStatus(row repository.AutomationPublishOverviewRow, prefli
 	switch {
 	case row.BatchDuplicate || row.State == repository.AutomationStateAlreadyExists || row.State == repository.AutomationStateDuplicateCleanup:
 		return "duplicate"
-	case row.PublishConfirmedAt > 0 || (row.PublishAttempted && slices.Contains([]string{"published", "seeding", "succeeded"}, row.State)):
+	case row.PublishAccepted:
 		return "published"
 	case row.State == "failed":
 		return "failed"

@@ -26,6 +26,12 @@ type sourceListingEntry struct {
 	seedersKnown bool
 }
 
+// IsZmPTSource 只认可织梦实站的 HTTPS 地址。
+func IsZmPTSource(source Profile) bool {
+	u, err := url.Parse(source.BaseURL)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Host, "zmpt.cc") && u.User == nil
+}
+
 // zmptListing 确认织梦实站及已验证的列表路径，其他站点继续使用声明的列表或 RSS。
 func zmptListing(source Profile) (*url.URL, bool) {
 	listing, err := Endpoint(source, source.Paths.Listing, "", "", "")

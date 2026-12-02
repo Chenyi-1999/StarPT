@@ -105,10 +105,6 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			s.failTask(task, "本批已跨月，未提交新下载", false)
 			return
 		}
-		if task.BatchCheck && !s.iyuuConfigured() {
-			s.failTask(task, "IYUU 令牌未配置，未提交新下载", false)
-			return
-		}
 		if err = s.checkTaskDownloadHistory(ctx, task); err != nil {
 			s.failTask(task, err.Error()+"，未提交新下载", false)
 			return
@@ -246,7 +242,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if task.BatchCheck {
-			_ = s.completeAutomationDownload(task, snapshot, repository.AutomationStateWaitingBatch, "文件已完整，等待本批下载结束后统一用 IYUU 查重")
+			_ = s.completeAutomationDownload(task, snapshot, repository.AutomationStateWaitingBatch, "文件已完整，等待本批下载结束后准备发布资料")
 			return
 		}
 		if err = s.completeAutomationDownload(task, snapshot, "preparing", "完整文件完成，交给原生资料处理"); err != nil {
@@ -287,7 +283,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 	if task.State == "ready" {
 		if task.BatchCheck {
 			pending, err := s.repo.BatchCleanupPending(task.RunID, s.now())
-			if err != nil || pending || task.BatchCheckedAt <= 0 || task.BatchDuplicate {
+			if err != nil || pending || task.BatchDuplicate {
 				return
 			}
 		}

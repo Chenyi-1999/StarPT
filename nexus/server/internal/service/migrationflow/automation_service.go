@@ -33,7 +33,6 @@ type AutomationService struct {
 	scanner        *acquireautomation.Scanner
 	now            func() time.Time
 	downloaderHook func(string) (automationDownloader, error)
-	iyuuLookup     func(context.Context, string, []string) (map[string]bool, error)
 	mu             sync.Mutex
 	start          sync.Once
 	previewStarted atomic.Int64
@@ -63,10 +62,6 @@ func NewAutomationService(store *repository.Store, cfg *config.Manager, migrate 
 	return s, nil
 }
 
-// SetIYUUDuplicateLookup 注入已有的 IYUU 批量查询服务，在启动调度前调用。
-func (s *AutomationService) SetIYUUDuplicateLookup(lookup func(context.Context, string, []string) (map[string]bool, error)) {
-	s.iyuuLookup = lookup
-}
 func automationID(prefix string) string {
 	data := make([]byte, 16)
 	if _, err := rand.Read(data); err != nil {
@@ -388,9 +383,6 @@ func (s *AutomationService) run(ctx context.Context, body map[string]any, schedu
 	if previewSourceDigest != "" && (route.Source.Digest != previewSourceDigest || route.targetDigest() != previewTargetDigest) {
 		return automationError(errors.New("站点声明已改变，请重新预览后再加入队列"), 409)
 	}
-	if execute && usesIYUUBatches(route) && !s.iyuuConfigured() {
-		return automationError(errors.New("请先在 IYUU 设置中配置令牌，再运行织梦自动下载"), 400)
-	}
 	if execute {
 		if err = route.requireTargetTrackers(); err != nil {
 			return automationError(err, 400)
@@ -671,7 +663,7 @@ func (s *AutomationService) Tick(ctx context.Context) {
 		_ = s.repo.Release(task.ID, token)
 	}
 	if enabled {
-		s.processIYUUBatches(ctx, v)
+		s.processAutomationBatches(ctx, v)
 	}
 }
 func (s *AutomationService) failTask(task repository.AutomationTask, message string, review bool) {

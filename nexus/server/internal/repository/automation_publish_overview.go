@@ -2,25 +2,26 @@ package repository
 
 // AutomationPublishOverviewRow 是首页发布状态所需的持久证据。仅服务层可访问冻结快照。
 type AutomationPublishOverviewRow struct {
-	ID                 string
-	SourceTaskID       string
-	RunID              string
-	SourceID           string
-	InfoHash           string
-	Title              string
-	Target             string
-	State              string
-	Snapshot           string
-	PublishAttempted   bool
-	PublishConfirmedAt int64
-	BatchDuplicate     bool
+	ID               string
+	SourceTaskID     string
+	RunID            string
+	SourceID         string
+	InfoHash         string
+	Title            string
+	Target           string
+	State            string
+	Snapshot         string
+	PublishAttempted bool
+	PublishAccepted  bool
+	BatchDuplicate   bool
 }
 
 // PublishOverviewTasks 读取所有源组的精简发布证据，较新任务及更新优先。
 func (r *AutomationRepository) PublishOverviewTasks() ([]AutomationPublishOverviewRow, error) {
 	rows := []AutomationPublishOverviewRow{}
 	err := r.db.Model(&AutomationTask{}).
-		Select(`id, source_task_id, run_id, source_id, info_hash, title, target, state, publish_attempted, publish_confirmed_at, batch_duplicate,
+		Select(`id, source_task_id, run_id, source_id, info_hash, title, target, state, publish_attempted, batch_duplicate,
+		` + automationSuccessfulQueueExpr + ` AS publish_accepted,
 		CASE WHEN COALESCE(source_task_id, '') = '' THEN snapshot ELSE '' END AS snapshot`).
 		Order("updated_at DESC").Order("id ASC").Find(&rows).Error
 	return rows, err

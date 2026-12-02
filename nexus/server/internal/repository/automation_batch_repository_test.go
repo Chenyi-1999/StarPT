@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestAutomationBatchWaitsForDownloadsAndFencesVerdicts(t *testing.T) {
+func TestAutomationBatchWaitsForDownloadsAndFencesHandoff(t *testing.T) {
 	r := automationTestRepo(t)
 	now := time.Date(2026, 10, 5, 2, 0, 0, 0, time.UTC)
 	run := AutomationRun{ID: "run", Month: "2026-10", Status: "batch_active", Execute: true}
@@ -15,6 +15,7 @@ func TestAutomationBatchWaitsForDownloadsAndFencesVerdicts(t *testing.T) {
 	}
 	first := automationTestTask("first")
 	first.RunID, first.BatchCheck, first.DownloadAttempted, first.State = run.ID, true, true, AutomationStateWaitingBatch
+	first.BatchRetryAt = now.Add(time.Hour).UnixMilli()
 	second := automationTestTask("second")
 	second.RunID, second.BatchCheck, second.DownloadAttempted, second.State = run.ID, true, true, "downloading"
 	for _, task := range []*AutomationTask{&first, &second} {
@@ -66,27 +67,34 @@ func TestAutomationBatchWaitsForDownloadsAndFencesVerdicts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	absent, duplicate := false, true
-	if err = r.ResolveBatchTask(stale[0], &absent, later); !errors.Is(err, ErrAutomationFence) {
-		t.Fatalf("expired worker wrote a verdict: %v", err)
+	if err = r.PrepareBatchTask(stale[0], later); !errors.Is(err, ErrAutomationFence) {
+		t.Fatalf("expired worker advanced a task: %v", err)
 	}
-	if err = r.ResolveBatchTask(claimed[0], nil, later); err != nil {
+	if err = r.PrepareBatchTask(claimed[0], later); err != nil {
 		t.Fatal(err)
 	}
-	if err = r.ResolveBatchTask(claimed[1], &duplicate, later); err != nil {
+	// An already confirmed duplicate from an older deployment is kept out of media preparation.
+	if err = r.db.Model(&AutomationTask{}).Where("id = ?", claimed[1].ID).
+		Updates(map[string]any{"batch_duplicate": true, "batch_checked_at": now.UnixMilli()}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if rows, err = r.WaitingBatchTasks(run.ID, later); err != nil || len(rows) != 0 {
-		t.Fatalf("unknown verdict skipped retry backoff: %v, %v", rows, err)
+	if err = r.PrepareBatchTask(claimed[1], later); !errors.Is(err, ErrAutomationFence) {
+		t.Fatalf("confirmed duplicate was advanced: %v", err)
+	}
+	if err = r.Advance(claimed[1].ID, claimed[1].LeaseToken, claimed[1].State,
+		map[string]any{"state": AutomationStateDuplicateCleanup}, later); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Release(claimed[1].ID, claimed[1].LeaseToken); err != nil {
+		t.Fatal(err)
 	}
 	q, err := r.Quota(run.Month)
 	if err != nil || q.Published != 0 || q.Pending != 1 || q.Bytes != first.Size+second.Size {
-		t.Fatalf("duplicate still occupies the month's publish limit or altered bytes: %+v, %v", q, err)
+		t.Fatalf("preparing task counted as published or duplicate still holds a slot: %+v, %v", q, err)
 	}
 	if resumed, err := r.ResumeBatchRun(run, later); err != nil || resumed {
 		t.Fatalf("unfinished batch resumed: %v, %v", resumed, err)
 	}
-
 	cleanup, err := r.Claim(claimed[1].ID, "cleanup", later)
 	if err != nil {
 		t.Fatal(err)
@@ -97,21 +105,9 @@ func TestAutomationBatchWaitsForDownloadsAndFencesVerdicts(t *testing.T) {
 	if err = r.Cancel(cleanup.ID, later); !errors.Is(err, ErrAutomationFence) {
 		t.Fatalf("cancellation raced an irreversible cleanup: %v", err)
 	}
-	later = later.Add(3 * time.Minute)
-	rows, err = r.WaitingBatchTasks(run.ID, later)
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("unknown task did not return for retry: %v, %v", rows, err)
-	}
-	claimed, err = r.ClaimBatchTasks(rows, "retry", later)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = r.ResolveBatchTask(claimed[0], &absent, later); err != nil {
-		t.Fatal(err)
-	}
 	preparing, err := r.Claim(claimed[0].ID, "media-worker", later)
-	if err != nil || preparing.State != "preparing" || preparing.BatchCheckedAt != later.UnixMilli() || preparing.BatchDuplicate {
-		t.Fatalf("valid absent verdict did not preserve prepublish evidence: %+v, %v", preparing, err)
+	if err != nil || preparing.State != "preparing" || preparing.BatchCheckedAt != 0 || preparing.BatchDuplicate || preparing.BatchRetryAt != 0 {
+		t.Fatalf("handoff should discard old backoff without inventing a check: %+v, %v", preparing, err)
 	}
 	if err = r.Advance(preparing.ID, preparing.LeaseToken, preparing.State, map[string]any{"state": "failed"}, later); err != nil {
 		t.Fatal(err)

@@ -168,25 +168,9 @@
           <template v-if="isZmptSource">
             <el-form-item label="每批下载数量">
               <el-input-number v-model="form.batch_size" :min="1" :max="100" />
-              <span class="hint">本批下载完成后统一用 IYUU 查重，名额不足时按剩余数量下载。</span>
-            </el-form-item>
-            <el-form-item label="IYUU 确认重复时">
-              <el-select v-model="form.duplicate_action">
-                <el-option label="保留下载" value="keep" />
-                <el-option label="移到指定目录" value="move" :disabled="isMultiTarget" />
-                <el-option
-                  label="删除 qB 任务，保留文件"
-                  value="delete"
-                  :disabled="isMultiTarget"
-                />
-              </el-select>
-              <span v-if="isMultiTarget" class="hint"
-                >多目标共用同一次下载，重复资源只能保留。</span
+              <span class="hint"
+                >本批下载全部完成后再进入下一批；已确认发布的源资源计入月度上限。</span
               >
-            </el-form-item>
-            <el-form-item v-if="form.duplicate_action === 'move'" label="重复种子目录">
-              <el-input v-model="form.duplicate_directory" placeholder="下载器内的绝对路径" />
-              <span class="hint">qB 会将每个重复下载移到该目录下的独立子目录。</span>
             </el-form-item>
           </template>
           <el-form-item label="最少做种人数"
@@ -222,7 +206,7 @@
             <li>源站只选官方种子，并按完整种子体积排序后匹配大小范围。</li>
             <li>禁转、限制转载、分集标签或已下载的资源会跳过。</li>
             <li v-if="isZmptSource">
-              下载前检查织梦「辅种」栏，下载完成后按批用 IYUU 复查。需要在 IYUU 设置中配置令牌。
+              下载前检查织梦「辅种」栏；下载完成后按批等待本批任务完成，再检查目标站并发布。
             </li>
             <li v-else>下载和发布前核对目标站。已有对应种子会跳过，结果不明时等待核对。</li>
           </ul>
@@ -501,7 +485,7 @@ const taskBadges: Record<string, StatusBadge> = {
   reserved: { label: '待下载', type: 'info' },
   downloading: { label: '下载中', type: 'primary' },
   preparing: { label: '准备资料', type: 'primary' },
-  waiting_batch: { label: '等待 IYUU 批量查重', type: 'warning' },
+  waiting_batch: { label: '等待本批下载完成', type: 'warning' },
   duplicate_cleanup: { label: '处理重复下载', type: 'info' },
   waiting_media: { label: '待补资料', type: 'warning' },
   waiting_target: { label: '查重待核对', type: 'warning' },
@@ -604,7 +588,6 @@ const isZmptSource = computed(() => {
     return false
   }
 })
-const isMultiTarget = computed(() => form.target_sites.length > 1)
 const syncTargetSites = () => {
   form.target_sites = [...new Set(form.target_sites.filter((site) => site !== form.source_site))]
   form.target_site = form.target_sites[0] ?? ''
@@ -684,12 +667,12 @@ const restorePreview = async (allowDuringPreview = false) => {
 }
 const quotaLabel = computed(
   () =>
-    `本月源资源 ${quota.value.published ?? 0} / ${form.monthly_limit} · 占用名额 ${quota.value.pending ?? 0}`,
+    `本月已发布源资源 ${quota.value.published ?? 0} / ${form.monthly_limit} · 待处理占用名额 ${quota.value.pending ?? 0}`,
 )
 const siteName = (id: string) => sites.value.find((site) => site.id === id)?.name || id || '未设置'
 const rulesSummary = computed(() => {
   const targets = form.target_sites.map(siteName)
-  return `${form.enabled ? '允许运行' : '已暂停'} · ${siteName(form.source_site)} → ${targets.length ? targets.join('、') : '未设置目标站'} · 本月 ${quota.value.published ?? '—'}/${form.monthly_limit}，待处理 ${quota.value.pending ?? '—'}`
+  return `${form.enabled ? '允许运行' : '已暂停'} · ${siteName(form.source_site)} → ${targets.length ? targets.join('、') : '未设置目标站'} · 本月已发布源资源 ${quota.value.published ?? '—'}/${form.monthly_limit}，待处理占用名额 ${quota.value.pending ?? '—'}`
 })
 const candidateSummary = computed(
   () =>
@@ -826,15 +809,11 @@ const save = async () => {
     return ElMessage.warning('请选择不同的源站和目标站')
   if (form.target_sites.includes(form.source_site))
     return ElMessage.warning('目标站不能包含所选源站')
-  if (isMultiTarget.value && form.duplicate_action !== 'keep')
-    return ElMessage.warning('多目标共用同一次下载，请将重复处理方式设为保留下载')
   if (form.enabled && (!form.downloader_id || !form.save_path.trim()))
     return ElMessage.warning('启用模块前请选择下载器并填写保存目录')
   if (form.min_size_gib <= 0 || form.max_size_gib <= 0)
     return ElMessage.warning('单种体积范围必须大于零')
   if (form.min_size_gib > form.max_size_gib) return ElMessage.warning('最小体积不能大于最大体积')
-  if (isZmptSource.value && form.duplicate_action === 'move' && !form.duplicate_directory.trim())
-    return ElMessage.warning('请填写下载器内的重复种子目录')
   saving.value = true
   try {
     await axios.put('/api/automation/settings', payload())

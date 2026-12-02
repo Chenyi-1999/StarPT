@@ -33,6 +33,44 @@ func claimAutomationPublishQueue(t *testing.T, r *AutomationRepository, now time
 	return task, *claimedQueue
 }
 
+func TestAutomationReconciledSeedingRequiresAcceptedPublishForQuota(t *testing.T) {
+	r := automationTestRepo(t)
+	now := time.Date(2026, 10, 20, 2, 0, 0, 0, time.UTC)
+	task, queue := claimAutomationPublishQueue(t, r, now)
+	const targetURL = "https://target.example/details.php?id=2"
+	if err := r.BeginPublish(queue.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.PublishOutcome(queue.ID, "needs_review", "", "{}", now); err != nil {
+		t.Fatal(err)
+	}
+	checkQuota := func() {
+		t.Helper()
+		if q, err := r.Quota(task.Month); err != nil || q.Count != 0 || q.Published != 0 || q.Pending != 1 {
+			t.Fatalf("unconfirmed upload was counted as published: %+v; %v", q, err)
+		}
+	}
+	checkQuota()
+	if err := r.MarkSeeding(task.ID, task.InfoHash, targetURL, now); err != nil {
+		t.Fatal(err)
+	}
+	checkQuota()
+	claimed, err := r.Claim(task.ID, "seed-owner", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Advance(task.ID, claimed.LeaseToken, "seeding", map[string]any{"state": "succeeded"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if row, err := r.Task(task.ID); err != nil || row.PublishConfirmedAt != 0 {
+		t.Fatalf("seeding generated a publication receipt: %+v; %v", row, err)
+	}
+	if err := r.db.Model(&AutomationTask{}).Where("id = ?", task.ID).Update("publish_confirmed_at", now.UnixMilli()).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkQuota()
+}
+
 // TestAutomationExistingRejectsRepeatedPublish 验证两种重复回执均为终态且保留已下载的预算。
 func TestAutomationExistingRejectsRepeatedPublish(t *testing.T) {
 	for _, variant := range []struct {
@@ -66,7 +104,7 @@ func TestAutomationExistingRejectsRepeatedPublish(t *testing.T) {
 			if err != nil || !ok || result.Status != PublishQueueStatusExists || result.NextRunAt != nil {
 				t.Fatalf("duplicate counted or requeued: %+v, found %v, err %v", result, ok, err)
 			}
-			if q, err := r.Quota(task.Month); err != nil || q.Count != 1 || q.Bytes != task.Size {
+			if q, err := r.Quota(task.Month); err != nil || q.DownloadCount != 1 || q.Count != 0 || q.Published != 0 || q.Bytes != task.Size {
 				t.Fatalf("used reservation changed: %+v, %v", q, err)
 			}
 			if err = r.Retry(task.ID, now); !errors.Is(err, ErrAutomationFence) {
@@ -100,7 +138,7 @@ func TestAutomationExistingBeforeDownloadRefundsUntouchedQuota(t *testing.T) {
 	if err = r.SkipExistingBeforeDownload(claimed, now); err != nil {
 		t.Fatal(err)
 	}
-	if q, err := r.Quota(task.Month); err != nil || q.Count != 0 || q.Bytes != 0 {
+	if q, err := r.Quota(task.Month); err != nil || q.DownloadCount != 0 || q.Count != 0 || q.Published != 0 || q.Bytes != 0 {
 		t.Fatalf("unused reservation not restored: %+v, %v", q, err)
 	}
 	if err = r.Cancel(task.ID, now); !errors.Is(err, ErrAutomationFence) {
@@ -132,7 +170,7 @@ func TestAutomationWaitingTargetRestoresTheSameQueue(t *testing.T) {
 	if err != nil || stored.State != "queued_publish" || stored.QueueID == nil || *stored.QueueID != queue.ID || stored.PublishAttempted {
 		t.Fatalf("retry did not restore original queue: %+v %v", stored, err)
 	}
-	if q, err := r.Quota(task.Month); err != nil || q.Count != 1 || q.Bytes != task.Size {
+	if q, err := r.Quota(task.Month); err != nil || q.DownloadCount != 1 || q.Count != 0 || q.Published != 0 || q.Bytes != task.Size {
 		t.Fatalf("retry changed reservation: %+v, %v", q, err)
 	}
 }
@@ -287,7 +325,7 @@ func TestAutomationRecoverReconciledLegacyDuplicate(t *testing.T) {
 			if err != nil || !ok || result.Status != wantQueueState || result.LastResult != test.queueResult {
 				t.Fatalf("recovered queue or original receipt changed unexpectedly: %+v, %v", result, err)
 			}
-			if quota, err := r.Quota(task.Month); err != nil || quota.Count != 1 || quota.Bytes != task.Size {
+			if quota, err := r.Quota(task.Month); err != nil || quota.DownloadCount != 1 || quota.Count != 0 || quota.Published != 0 || quota.Bytes != task.Size {
 				t.Fatalf("recovered quota: %+v, %v", quota, err)
 			}
 		})

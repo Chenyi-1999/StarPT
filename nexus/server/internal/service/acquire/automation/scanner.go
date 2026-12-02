@@ -56,7 +56,6 @@ const (
 	inspectPreview inspectionStage = iota
 	inspectDownload
 	inspectPublish
-	inspectPublishSource
 )
 
 // NewScanner 创建有界请求的读取器，使用全局受保护传输层。
@@ -167,18 +166,13 @@ func (s *Scanner) InspectForPublish(ctx context.Context, source, target Profile,
 	return s.inspect(ctx, source, target, sourceCookie, targetCookie, sourceListingEntry{id: id}, inspectPublish)
 }
 
-// InspectSourceForPublish 复核批量查重任务的源站资格和种子元数据；调用方持有单独的目标证据。
-func (s *Scanner) InspectSourceForPublish(ctx context.Context, source Profile, sourceCookie, id string) (policy.Candidate, error) {
-	return s.inspect(ctx, source, Profile{}, sourceCookie, "", sourceListingEntry{id: id}, inspectPublishSource)
-}
-
 func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCookie, targetCookie string, entry sourceListingEntry, stage inspectionStage) (policy.Candidate, error) {
 	c := policy.Candidate{ID: entry.id, Title: entry.title, Seeders: -1, Leechers: -1}
 	if entry.seedersKnown {
 		c.Seeders = entry.seeders
 	}
 	listedEntry := entry
-	doc, detail, err := s.sourceDetail(ctx, source, sourceCookie, entry.id)
+	doc, _, err := s.sourceDetail(ctx, source, sourceCookie, entry.id)
 	if err != nil {
 		return c, err
 	}
@@ -244,8 +238,7 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 		}
 	}
 	checked := c
-	ownDownload := stage == inspectPublish || stage == inspectPublishSource
-	if ownDownload {
+	if stage == inspectPublish {
 		checked.PreviouslyDownloaded = false
 	}
 	if len(policy.SourceRejection(checked)) > 0 {
@@ -260,13 +253,6 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 	c.InfoHash = meta.InfoHash
 	if c.Title == "" {
 		c.Title = meta.Name
-	}
-	if stage == inspectPublishSource {
-		return c, nil
-	}
-	if !ownDownload && IsZmPTSource(source) {
-		c.DuplicateKnown, c.Duplicate = s.zmptCrossSeedDuplicate(ctx, source, target, sourceCookie, doc, detail, c.InfoHash)
-		return c, nil
 	}
 	if isNovaHD(target) {
 		c.DuplicateKnown, c.Duplicate = s.novaHDDuplicate(ctx, source, target, targetCookie, doc, c)
@@ -344,19 +330,12 @@ func sameOrigin(base, ref string) (string, error) {
 	return u.String(), nil
 }
 func (s *Scanner) get(ctx context.Context, target, cookie string, limit int64, acceptURL ...func(*url.URL) bool) ([]byte, error) {
-	return s.getWithHeaders(ctx, target, cookie, limit, nil, acceptURL...)
-}
-
-func (s *Scanner) getWithHeaders(ctx context.Context, target, cookie string, limit int64, headers http.Header, acceptURL ...func(*url.URL) bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, errors.New("读取地址无效")
 	}
 	if len(acceptURL) > 0 && !acceptURL[0](req.URL) {
 		return nil, errors.New("读取地址的种子标识无效")
-	}
-	for key, values := range headers {
-		req.Header[key] = values
 	}
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", "PTNexus-Automation/1.0")

@@ -46,7 +46,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		_ = s.repo.FinishRunLeased(run, "failed", err.Error(), "[]", 0, s.now())
 		return
 	}
-	batchRoute := usesIYUUBatches(snapshot.Route)
+	batchRoute := usesAutomationBatches(snapshot.Route)
 	batch := run.Execute && batchRoute
 	expired := run.Execute && run.Month != policy.Month(s.now())
 	prior := 0
@@ -57,16 +57,12 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		if err != nil {
 			return
 		}
-		if prior >= snapshot.Route.Settings.BatchSize || (prior > 0 && (!batch || expired || !s.iyuuConfigured())) {
-			_ = s.repo.FinishRunLeased(run, "batch_active", "本批已预留，恢复下载和 IYUU 查重", run.CandidatesJSON, run.Selected+prior, s.now())
+		if prior >= snapshot.Route.Settings.BatchSize || (prior > 0 && (!batch || expired)) {
+			_ = s.repo.FinishRunLeased(run, "batch_active", "本批已预留，继续处理本批任务", run.CandidatesJSON, run.Selected+prior, s.now())
 			return
 		}
 	}
 	if batch {
-		if !s.iyuuConfigured() {
-			_ = s.repo.FinishRunLeased(run, "failed", "IYUU 令牌未配置，未开始下载", "[]", run.Selected, s.now())
-			return
-		}
 		excludedIDs = make(map[string]map[string]bool)
 		for _, target := range snapshot.Route.targets() {
 			ids, err := s.repo.BatchExcludedSourceIDs(snapshot.Route.Source.ID, target.ID, run.Month)
@@ -168,7 +164,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		}
 		if batch && count > 0 {
 			state = "batch_active"
-			message = "本批候选已预留，等待下载与 IYUU 批量查重"
+			message = "本批候选已预留，等待下载完成"
 		}
 	}
 	raw, _ := json.Marshal(rows)

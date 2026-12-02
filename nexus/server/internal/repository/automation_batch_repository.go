@@ -13,8 +13,6 @@ var automationBatchActiveStates = []string{
 	"ready", "queued_publish", "publishing", AutomationStateDuplicateCleanup,
 }
 
-const automationBatchRetryDelay = 2 * time.Minute
-
 // BatchExcludedSourceIDs 让续批跳过已有下载与当月已经分配的源 ID，避免耗尽详情读取额度。
 func (r *AutomationRepository) BatchExcludedSourceIDs(source, target, month string) (map[string]bool, error) {
 	var ids []string
@@ -31,7 +29,7 @@ func (r *AutomationRepository) BatchExcludedSourceIDs(source, target, month stri
 	return excluded, nil
 }
 
-// BatchRuns 返回正在下载、查重或发布的已登记扫描。
+// BatchRuns 返回正在下载、准备或发布的已登记扫描。
 func (r *AutomationRepository) BatchRuns() ([]AutomationRun, error) {
 	rows := []AutomationRun{}
 	err := r.db.Where("status = ?", "batch_active").
@@ -46,7 +44,7 @@ func (r *AutomationRepository) ReservedForCurrentBatch(run AutomationRun) (int, 
 	return max(0, int(total)-run.Selected), err
 }
 
-// BatchCleanupPending 等待本批查重结论入库，以及重复项首次处理之后再发布其余种子。
+// BatchCleanupPending 等待本批交接，以及历史重复项首次处理之后再发布其余种子。
 func (r *AutomationRepository) BatchCleanupPending(runID string, now time.Time) (bool, error) {
 	var pending int64
 	err := r.db.Model(&AutomationTask{}).Where("run_id = ? AND batch_check = ?", runID, true).
@@ -55,7 +53,7 @@ func (r *AutomationRepository) BatchCleanupPending(runID string, now time.Time) 
 	return pending > 0, err
 }
 
-// WaitingBatchTasks 只在该批下载阶段结束时返回已确认完整的任务。未知任务按批次剩余成员统一退避。
+// WaitingBatchTasks 只在该批下载阶段结束时返回待交接任务。
 func (r *AutomationRepository) WaitingBatchTasks(runID string, now time.Time) ([]AutomationTask, error) {
 	if err := automationBatchDownloadsFinished(r.db, runID); err != nil {
 		if errors.Is(err, ErrAutomationFence) {
@@ -70,7 +68,7 @@ func (r *AutomationRepository) WaitingBatchTasks(runID string, now time.Time) ([
 		return nil, err
 	}
 	for _, task := range rows {
-		if task.BatchRetryAt > now.UnixMilli() || task.LeaseUntil > now.UnixMilli() {
+		if task.LeaseUntil > now.UnixMilli() {
 			return nil, nil
 		}
 	}
@@ -89,7 +87,7 @@ func automationBatchDownloadsFinished(db *gorm.DB, runID string) error {
 	return nil
 }
 
-// ClaimBatchTasks 原子领取已完整下载的批次，校验任务集合并禁止两个工作者同时查询。
+// ClaimBatchTasks 原子领取已结束下载的批次，校验任务集合并限制单一工作者交接。
 func (r *AutomationRepository) ClaimBatchTasks(tasks []AutomationTask, token string, now time.Time) ([]AutomationTask, error) {
 	if len(tasks) == 0 || token == "" || tasks[0].RunID == "" {
 		return nil, ErrAutomationFence
@@ -133,7 +131,7 @@ func (r *AutomationRepository) ClaimBatchTasks(tasks []AutomationTask, token str
 		res = tx.Model(&AutomationTask{}).
 			Where("id IN ? AND run_id = ? AND month = ? AND source = ? AND batch_check = ? AND state = ? AND (download_attempted = ? OR COALESCE(source_task_id, '') <> '') AND publish_attempted = ? AND queue_id IS NULL",
 				ids, runID, run.Month, tasks[0].Source, true, AutomationStateWaitingBatch, true, false).
-			Where("lease_until <= ? AND (batch_retry_at IS NULL OR batch_retry_at <= ?)", now.UnixMilli(), now.UnixMilli()).
+			Where("lease_until <= ?", now.UnixMilli()).
 			Updates(map[string]any{"lease_token": token, "lease_until": now.Add(15 * time.Minute).UnixMilli()})
 		if res.Error != nil {
 			return res.Error
@@ -146,34 +144,16 @@ func (r *AutomationRepository) ClaimBatchTasks(tasks []AutomationTask, token str
 	return claimed, err
 }
 
-// ResolveBatchTask 保存受租约约束的查重结论。空结果指针代表未知并继续等待。
-func (r *AutomationRepository) ResolveBatchTask(task AutomationTask, duplicate *bool, now time.Time) error {
-	if task.State != AutomationStateWaitingBatch || !task.BatchCheck || task.LeaseToken == "" {
+// PrepareBatchTask 在租约保护下移交已重新核实完整的下载，保留历史查重证据。
+func (r *AutomationRepository) PrepareBatchTask(task AutomationTask, now time.Time) error {
+	if task.State != AutomationStateWaitingBatch || !task.BatchCheck || task.BatchDuplicate || task.LeaseToken == "" {
 		return ErrAutomationFence
-	}
-	values := map[string]any{"lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()}
-	switch {
-	case duplicate == nil:
-		values["message"] = "IYUU 批量查重待核对，将自动重试"
-		values["batch_retry_at"] = now.Add(automationBatchRetryDelay).UnixMilli()
-	case *duplicate:
-		values["state"] = AutomationStateDuplicateCleanup
-		values["message"] = "IYUU 确认目标已有对应种子，等待重复处理"
-		values["batch_checked_at"] = now.UnixMilli()
-		values["batch_retry_at"] = 0
-		values["batch_duplicate"] = true
-	default:
-		values["state"] = "preparing"
-		values["message"] = "IYUU 批量查询未发现目标重复，准备发布资料"
-		values["batch_checked_at"] = now.UnixMilli()
-		values["batch_retry_at"] = 0
-		values["batch_duplicate"] = false
 	}
 	res := r.db.Model(&AutomationTask{}).
 		Where("id = ? AND run_id = ? AND info_hash = ? AND batch_check = ? AND state = ? AND lease_token = ? AND lease_until > ? AND (download_attempted = ? OR COALESCE(source_task_id, '') <> '') AND publish_attempted = ? AND queue_id IS NULL",
 			task.ID, task.RunID, task.InfoHash, true, AutomationStateWaitingBatch, task.LeaseToken, now.UnixMilli(), true, false).
-		Where("EXISTS (?)", automationPluginEnabledQuery(r.db)).
-		Updates(values)
+		Where("(batch_duplicate IS NULL OR batch_duplicate = ?) AND EXISTS (?)", false, automationPluginEnabledQuery(r.db)).
+		Updates(map[string]any{"state": "preparing", "message": "已确认完整下载，准备发布资料", "batch_retry_at": 0, "lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
 	if res.Error != nil {
 		return res.Error
 	}

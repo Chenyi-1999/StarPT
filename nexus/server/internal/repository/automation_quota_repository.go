@@ -9,12 +9,16 @@ import (
 
 var (
 	automationPrePublishStates = []string{"reserved", "downloading", "preparing", AutomationStateWaitingMedia, AutomationStateWaitingTarget, AutomationStateWaitingBatch, "ready", "queued_publish"}
-	automationPublishedStates  = []string{"published", "seeding", "succeeded"}
-	automationUncertainStates  = []string{"publishing", "needs_review", "reconciling"}
+	automationUncertainStates  = []string{"publishing", "needs_review", "reconciling", "seeding", "succeeded"}
 )
 
 const automationPublishMonthExpr = "COALESCE(NULLIF(publish_month, ''), month)"
-const automationSuccessExpr = "(state IN ? OR (COALESCE(publish_confirmed_at, 0) > 0 AND state <> ?))"
+
+// 只有自动发布队列的成功回执能证明站点接受了发布。核对目标种子也能进入做种状态。
+const automationSuccessfulQueueExpr = `EXISTS (SELECT 1 FROM publish_queue_tasks AS publish_evidence
+	WHERE publish_evidence.id = automation_tasks.queue_id
+	AND publish_evidence.publish_trigger = 'automation' AND publish_evidence.status = '` + PublishQueueStatusSuccess + `')`
+const automationSuccessExpr = "(" + automationSuccessfulQueueExpr + " AND state <> ?)"
 const automationGroupExpr = "COALESCE(NULLIF(source_task_id, ''), id)"
 
 func automationTaskGroup(task AutomationTask) string {
@@ -46,7 +50,7 @@ func lockAutomationQuotaMonth(tx *gorm.DB, month string) error {
 // automationPublishSlots 统计当月已发布和无法排除成功的尝试，历史记录沿用原登记月。
 func automationPublishSlots(db *gorm.DB, month string) *gorm.DB {
 	return db.Model(&AutomationTask{}).Where(automationPublishMonthExpr+" = ?", month).
-		Where("("+automationSuccessExpr+" OR (publish_attempted = ? AND state IN ?))", automationPublishedStates, AutomationStateAlreadyExists, true, automationUncertainStates)
+		Where("("+automationSuccessExpr+" OR (publish_attempted = ? AND state IN ?))", AutomationStateAlreadyExists, true, automationUncertainStates)
 }
 
 // automationMonthUsage 在一个数据库快照里读取已发种与保守占位，排除已确认未发布的失败和重复。
@@ -64,9 +68,9 @@ func automationMonthGroups(db *gorm.DB, month string) *gorm.DB {
 		MAX(CASE WHEN `+automationPublishMonthExpr+` = ? AND `+automationSuccessExpr+` THEN 1 ELSE 0 END) AS published,
 		MAX(CASE WHEN
 			(month = ? AND state IN ?)
-			OR (`+automationPublishMonthExpr+` = ? AND publish_attempted = ? AND state IN ? AND COALESCE(publish_confirmed_at, 0) = 0)
+			OR (`+automationPublishMonthExpr+` = ? AND publish_attempted = ? AND state IN ?)
 		THEN 1 ELSE 0 END) AS pending`,
-		month, automationPublishedStates, AutomationStateAlreadyExists, month, automationPrePublishStates, month, true, automationUncertainStates).
+		month, AutomationStateAlreadyExists, month, automationPrePublishStates, month, true, automationUncertainStates).
 		Where("month = ? OR publish_month = ?", month, month).Group(automationGroupExpr)
 }
 

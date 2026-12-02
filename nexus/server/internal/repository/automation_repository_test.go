@@ -57,7 +57,7 @@ func TestAutomationQuotaConcurrentReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if success.Load() != 6 || q.Count != 6 || q.Bytes != 60 || q.Published != 0 || q.Pending != 6 {
+	if success.Load() != 6 || q.DownloadCount != 6 || q.Bytes != 60 || q.Count != 0 || q.Published != 0 || q.Pending != 6 {
 		t.Fatalf("quota overspend or lost writes: success=%d quota=%+v", success.Load(), q)
 	}
 }
@@ -93,7 +93,7 @@ func TestAutomationSourceGroupsShareQuota(t *testing.T) {
 	checkQuota := func(published, pending int64) {
 		t.Helper()
 		row, err := r.Quota(owner.Month)
-		if err != nil || row.Count != 1 || row.Bytes != owner.Size || row.Published != published || row.Pending != pending {
+		if err != nil || row.DownloadCount != 1 || row.Bytes != owner.Size || row.Count != published || row.Published != published || row.Pending != pending {
 			t.Fatalf("incorrect resource quota: %+v; %v", row, err)
 		}
 	}
@@ -110,13 +110,24 @@ func TestAutomationSourceGroupsShareQuota(t *testing.T) {
 		if err := r.BeginPublish(queueID, now); err != nil {
 			t.Fatalf("same source was charged again at publish: %v", err)
 		}
-		checkQuota(0, 1)
-		if i == 1 {
-			if err := r.db.Model(&AutomationTask{}).Where("id = ?", id).Update("state", "published").Error; err != nil {
-				t.Fatal(err)
-			}
-			checkQuota(1, 0)
+		publishedBefore := int64(i)
+		checkQuota(publishedBefore, 1-publishedBefore)
+		queue := PublishQueueTask{ID: queueID, Trigger: "automation", Status: PublishQueueStatusRunning}
+		if err := r.db.Create(&queue).Error; err != nil {
+			t.Fatal(err)
 		}
+		if err := r.PublishOutcome(queueID, "published", " ", "{}", now); !errors.Is(err, ErrAutomationFence) {
+			t.Fatalf("missing confirmation URL was accepted: %v", err)
+		}
+		checkQuota(publishedBefore, 1-publishedBefore)
+		url := fmt.Sprintf("https://target.example/details.php?id=%d", queueID)
+		if err := r.PublishOutcome(queueID, "published", url, "{}", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.PublishOutcome(queueID, "published", url, "{}", now); !errors.Is(err, ErrAutomationFence) {
+			t.Fatalf("repeated success outcome was accepted: %v", err)
+		}
+		checkQuota(1, 0)
 	}
 	other := automationTestTask("other-source")
 	if err := r.Reserve(&other, 1, 0); !errors.Is(err, ErrAutomationQuota) {
@@ -180,7 +191,7 @@ func TestAutomationDownloadHistoryAcrossRoutesAndMonths(t *testing.T) {
 			t.Fatalf("history accepted bid=%t: %v", sameHash, err)
 		}
 		quota, err := r.Quota(next.Month)
-		if err != nil || quota.Count != 0 || quota.Bytes != 0 {
+		if err != nil || quota.DownloadCount != 0 || quota.Bytes != 0 {
 			t.Fatalf("duplicate changed quota: %+v, %v", quota, err)
 		}
 	}
@@ -212,7 +223,7 @@ func TestAutomationConcurrentRoutesReserveOneSource(t *testing.T) {
 	}
 	group.Wait()
 	quota, err := r.Quota("2026-10")
-	if err != nil || selected.Load() != 1 || duplicates.Load() != 1 || quota.Count != 1 {
+	if err != nil || selected.Load() != 1 || duplicates.Load() != 1 || quota.DownloadCount != 1 {
 		t.Fatalf("same source selected=%d duplicates=%d quota=%+v err=%v", selected.Load(), duplicates.Load(), quota, err)
 	}
 }
@@ -241,7 +252,7 @@ func TestAutomationLeaseFencingAndOnlyUntouchedRefund(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, _ := r.Quota(task.Month)
-	if q.Count != 0 || q.Bytes != 0 {
+	if q.DownloadCount != 0 || q.Bytes != 0 {
 		t.Fatalf("untouched cancellation not refunded: %+v", q)
 	}
 	task = automationTestTask("touched")
@@ -253,7 +264,7 @@ func TestAutomationLeaseFencingAndOnlyUntouchedRefund(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, _ = r.Quota(task.Month)
-	if q.Count != 1 || q.Bytes != 10 {
+	if q.DownloadCount != 1 || q.Bytes != 10 {
 		t.Fatalf("touched reservation released: %+v", q)
 	}
 }

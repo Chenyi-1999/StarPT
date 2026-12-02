@@ -1382,3 +1382,11 @@
 - GitHub 和 Gitee 的 v1.2.10 标签均指向 ff5a778cfa36cefe53cfa05a6e6d53ebd2ac8b61。三份运行源码与 152 构建树哈希匹配。
 - 152 导出 435311845 字节的同一 Linux amd64 镜像，SHA-256 71e6b0887c4333d6c9b445f0ab70e4f0b251fd7a18897059db27fad4acc0ba5f。校验六层与八个 OCI blob，流式重新载入后镜像摘要不变。GitHub 已公开发行 52 个分卷、清单、合并说明、Compose 和校验文件，平台摘要及大小全部匹配。
 - Gitee 已随预发行附三项 Compose 和校验文件。仓库附件额度不足，完整镜像通过同版本 GitHub 下载，历史附件保留。v1.2.10 在 152 健康运行，保留 v1.2.9 回退。未部署 OVH 或操作 81。回执保存在 D 盘 StarPT 发布暂存目录。
+
+## PTM-20261202-AUTOMATION-SUCCESS-1211 — 2026-12-02T20:09:00+08:00 — Codex /root、remove_iyuu_impl、automation_success_ui、automation_noiyuu_review，自动转种移除 IYUU 与成功计数
+
+- acquire/automation、migrationflow、bootstrap 和 repository 移除自动转种的 IYUU 查询及令牌依赖。织梦沿用同批下载边界，旧等待任务核对源种文件后继续准备。目标站原生查重、禁转检查和队列围栏继续生效。
+- 月度成功数及首页状态读取原生自动发布队列的成功回执，同一源种在当月最多计一次。重复、失败和仅核对过做种的记录不计入成功数，仍适用原有在途预算规则。
+- AutomationSettings.vue、API_CONTRACT.md、STARPT_GUIDE.md 与已验证的前端产物同步说明和界面。compose.starpt.yaml、Dockerfile.ptmove、fork_update.go 更新至 v1.2.11。
+- 152 Linux 网络隔离验证全量 Go 测试和服务端构建通过，覆盖旧任务、原生目标校验、重复和待核对回执、多目标去重计数。前端 Prettier、ESLint、Vue 类型检查、13 项测试和 Vite 构建通过。Windows 全量数据层有六项既有维护测试受 SQLite 临时文件锁影响，152 对应全量测试通过。
+- 本条记录时待提交、推送、实包验收与发行。未触发真实下载、转种、发布或部署 OVH，未操作 81。运行镜像与分发状态随后记录。

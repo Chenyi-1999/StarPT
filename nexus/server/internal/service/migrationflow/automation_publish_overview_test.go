@@ -45,12 +45,20 @@ func TestAutomationPublishOverview(t *testing.T) {
 	if err := db.Create(&legacy).Error; err != nil {
 		t.Fatal(err)
 	}
+	queues := []repository.PublishQueueTask{
+		{Trigger: "automation", Status: repository.PublishQueueStatusSuccess},
+		{Trigger: "automation", Status: repository.PublishQueueStatusSuccess},
+		{Trigger: "automation", Status: repository.PublishQueueStatusFailed},
+	}
+	if err := db.Create(&queues).Error; err != nil {
+		t.Fatal(err)
+	}
 	rows := []repository.AutomationTask{
-		{ID: ownerID, SourceID: "source-one", Target: "success", Title: "多站资源", State: "seeding", PublishConfirmedAt: 23, Snapshot: marshal(owner), UpdatedAt: 10},
+		{ID: ownerID, SourceID: "source-one", Target: "success", Title: "多站资源", State: "needs_review", PublishAttempted: true, QueueID: &queues[0].ID, Snapshot: marshal(owner), UpdatedAt: 10},
 		{ID: "child-red", SourceTaskID: ownerID, SourceID: "source-one", Target: "failed", State: "failed", UpdatedAt: 40},
 		{ID: "child-duplicate", SourceTaskID: ownerID, SourceID: "source-one", Target: "duplicate", State: "already_exists", PublishConfirmedAt: 70, UpdatedAt: 20},
-		{ID: "source-all-done", SourceID: "source-two", Target: "done", State: "succeeded", PublishAttempted: true, UpdatedAt: 80},
-		{ID: "source-old", RunID: legacy.ID, SourceID: "legacy-source", Target: "future", Title: "旧资源", State: "needs_review", PublishAttempted: true, UpdatedAt: 8},
+		{ID: "source-all-done", SourceID: "source-two", Target: "done", State: "succeeded", PublishAttempted: true, QueueID: &queues[1].ID, UpdatedAt: 80},
+		{ID: "source-old", RunID: legacy.ID, SourceID: "legacy-source", Target: "future", Title: "旧资源", State: "succeeded", PublishAttempted: true, PublishConfirmedAt: 42, QueueID: &queues[2].ID, UpdatedAt: 8},
 	}
 	for i := range rows {
 		rows[i].Month, rows[i].Source = "2026-11", "zmpt"

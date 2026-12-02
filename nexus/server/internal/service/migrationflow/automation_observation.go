@@ -46,7 +46,7 @@ func candidateResultProgress(rows []policy.Candidate) string {
 // automationMonitorEntry 保留现有 qB 实测百分比，并把自动化执行纳入全局任务视图。
 func automationMonitorEntry(task repository.AutomationTaskProgress) map[string]any {
 	states := map[string]string{
-		"reserved": "待下载", "downloading": "下载中", "waiting_batch": "等待 IYUU 批量查重",
+		"reserved": "待下载", "downloading": "下载中", "waiting_batch": "等待本批下载结束",
 		"preparing": "准备发布资料", "waiting_media": "等待补齐媒体资料", "ready": "资料已就绪",
 		"queued_publish": "等待发布", "publishing": "发布中", "published": "等待做种确认",
 		"seeding": "确认做种中", "reconciling": "核对中", "duplicate_cleanup": "处理重复下载",

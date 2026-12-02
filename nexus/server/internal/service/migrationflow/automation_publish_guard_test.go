@@ -43,10 +43,14 @@ func TestAutomationQueueRechecksOfficialAndTargetAfterOwnDownload(t *testing.T) 
 		title      string
 		target     string
 		wantReason string
+		batch      bool
+		oldChecked bool
 	}{
 		{name: "same task own download", title: "Movie-GROUP", target: "<p>没有找到相关种子</p>"},
+		{name: "batch accepts direct absence without old verdict", title: "Movie-GROUP", target: "<p>没有找到相关种子</p>", batch: true},
+		{name: "batch target unknown", title: "Movie-GROUP", target: "<p>站点维护</p>", wantReason: "目标站查重结果", batch: true},
 		{name: "official status no longer verified", title: "Movie-OTHER", target: "<p>没有找到相关种子</p>", wantReason: "官种"},
-		{name: "target acquired matching item", title: "Movie-GROUP", target: `<a href="/details.php?id=2">Movie-GROUP</a>`, wantReason: "目标已有种子"},
+		{name: "target acquired matching item", title: "Movie-GROUP", target: `<a href="/details.php?id=2">Movie-GROUP</a>`, wantReason: "目标已有种子", batch: true, oldChecked: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			a, m, db := automationNativeFixture(t)
@@ -62,9 +66,12 @@ func TestAutomationQueueRechecksOfficialAndTargetAfterOwnDownload(t *testing.T) 
 			if err := db.Create(queue).Error; err != nil {
 				t.Fatal(err)
 			}
-			if err := db.Model(&task).Updates(map[string]any{
-				"state": "queued_publish", "queue_id": queue.ID, "info_hash": task.InfoHash, "torrent_path": path,
-			}).Error; err != nil {
+			updates := map[string]any{"state": "queued_publish", "queue_id": queue.ID, "info_hash": task.InfoHash,
+				"torrent_path": path, "batch_check": scenario.batch}
+			if scenario.oldChecked {
+				updates["batch_checked_at"] = a.now().Add(-time.Hour).UnixMilli()
+			}
+			if err := db.Model(&task).Updates(updates).Error; err != nil {
 				t.Fatal(err)
 			}
 			fake := &automationFakeDownloader{
@@ -221,8 +228,8 @@ func TestAutomationNativePrecheckFailuresEndTaskWithoutUpload(t *testing.T) {
 				t.Fatalf("wrong video precheck failure: %s", row.Message)
 			}
 			quota, _ := a.repo.Quota(task.Month)
-			if quota.Count != 1 || quota.Bytes != task.Size {
-				t.Fatalf("touched reservation released: %+v", quota)
+			if quota.Count != 0 || quota.DownloadCount != 1 || quota.Bytes != task.Size {
+				t.Fatalf("failed publication changed the success count or released downloaded bytes: %+v", quota)
 			}
 		})
 	}
