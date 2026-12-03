@@ -143,7 +143,7 @@ export const redactPrivateText = (value: string) =>
       '$1[已隐藏]',
     )
 
-type AutoAddTone = 'success' | 'failed' | 'neutral'
+type AutoAddTone = 'success' | 'failed' | 'neutral' | 'running'
 
 export function getAutoAddPresentation(
   status: string,
@@ -170,6 +170,9 @@ export function getAutoAddPresentation(
     const result = record as Record<string, unknown>
     const detail =
       typeof result.message === 'string' ? redactPrivateText(result.message.trim()) : ''
+    if (result.state === 'duplicate') return { label: '已跳过', detail, tone: 'neutral' }
+    if (result.state === 'pending') return { label: '待确认', detail, tone: 'running' }
+    if (result.state === 'needs_review') return { label: '待核对', detail, tone: 'neutral' }
     if (
       result.skipped === true ||
       /^(?:未执行|未启用)|跳过(?:自动添加|：)|自动添加已跳过/.test(detail)

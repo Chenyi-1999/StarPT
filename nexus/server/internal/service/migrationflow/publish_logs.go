@@ -129,6 +129,7 @@ func (s *MigrateService) ListPublishLogs(query repository.PublishLogQuery) (map[
 	if err != nil {
 		return map[string]any{"success": false, "message": "查询发种日志失败: " + err.Error()}, 500
 	}
+	s.addAutomationDownloaderStatus(rows)
 
 	pageSize := query.PageSize
 	if pageSize < 1 {

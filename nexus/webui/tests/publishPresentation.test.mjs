@@ -61,6 +61,19 @@ test('downloader status uses actual state and keeps failure details independent'
   assert.equal(failure.detail, '请求超时 token=[已隐藏]')
 })
 
+test('automated publish shows downloader confirmation, pending, review and duplicate separately', () => {
+  assert.deepEqual(
+    getAutoAddPresentation('success', '{"success":true,"message":"目标种子完整，Tracker 做种已确认"}'),
+    { label: '已添加', detail: '目标种子完整，Tracker 做种已确认', tone: 'success' },
+  )
+  assert.equal(getAutoAddPresentation('success', { state: 'pending' }).label, '待确认')
+  assert.equal(getAutoAddPresentation('success', { state: 'needs_review' }).label, '待核对')
+  assert.equal(
+    getAutoAddPresentation('exists', { state: 'duplicate', skipped: true }).label,
+    '已跳过',
+  )
+})
+
 test('lists only known missing materials and projected empty required fields', () => {
   assert.deepEqual(getMissingSeedFields({}), [])
   assert.deepEqual(getMissingSeedFields({ missing_required_fields: [] }), [])
