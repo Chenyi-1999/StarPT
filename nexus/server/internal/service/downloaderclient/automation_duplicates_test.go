@@ -31,7 +31,7 @@ func TestAutomationSourceAddMarksOwnership(t *testing.T) {
 			writes.Add(1)
 			if err := r.ParseMultipartForm(64 << 10); err != nil {
 				t.Errorf("parse source add: %v", err)
-			} else if r.FormValue("tags") != duplicateTestTag || r.FormValue("autoTMM") != "false" {
+			} else if !sameStrings(strings.Split(r.FormValue("tags"), ","), []string{automationSourceDisplayTag, duplicateTestTag}) || r.FormValue("autoTMM") != "false" {
 				t.Errorf("source add lacks the ownership tag and safe path mode: %v", r.PostForm)
 			}
 			fmt.Fprint(w, "Ok.")
@@ -59,13 +59,19 @@ func TestAutomationDuplicateDeleteRequiresOwnershipAndKeepsFiles(t *testing.T) {
 		tags       string
 		savePath   string
 		guarded    bool
+		receipt    int64
+		addedOn    int64
 		wantDelete bool
 	}{
-		{"owned and complete", "other, " + duplicateTestTag, "/nas/data/", true, true},
-		{"legacy untagged", "other", "/nas/data", true, false},
-		{"similar tag", duplicateTestTag + "-suffix", "/nas/data", true, false},
-		{"moved by user", duplicateTestTag, "/nas/other", true, false},
-		{"missing authorization", duplicateTestTag, "/nas/data", false, false},
+		{"owned and complete", "other, " + duplicateTestTag, "/nas/data/", true, 0, 0, true},
+		{"legacy untagged", "other", "/nas/data", true, 0, 0, false},
+		{"similar tag", duplicateTestTag + "-suffix", "/nas/data", true, 0, 0, false},
+		{"moved by user", duplicateTestTag, "/nas/other", true, 0, 0, false},
+		{"missing authorization", duplicateTestTag, "/nas/data", false, 0, 0, false},
+		{"persistent ownership after label removal", automationSourceDisplayTag, "/nas/data", true, 200, 200, true},
+		{"replacement with old marker", duplicateTestTag, "/nas/data", true, 200, 201, false},
+		{"receipt with unknown timestamp", duplicateTestTag, "/nas/data", true, 200, 0, false},
+		{"receipt with changed path", automationSourceDisplayTag, "/nas/other", true, 200, 200, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var removed atomic.Bool
@@ -78,7 +84,9 @@ func TestAutomationDuplicateDeleteRequiresOwnershipAndKeepsFiles(t *testing.T) {
 					if removed.Load() {
 						fmt.Fprint(w, "[]")
 					} else {
-						duplicateTestRespond(w, duplicateTestRow(duplicateTestHash, tt.savePath, tt.savePath+"/movie", "stalledUP", tt.tags))
+						row := duplicateTestRow(duplicateTestHash, tt.savePath, tt.savePath+"/movie", "stalledUP", tt.tags)
+						row.AddedOn = tt.addedOn
+						duplicateTestRespond(w, row)
 					}
 				case "/api/v2/torrents/delete":
 					if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.PostForm.Get("hashes") != duplicateTestHash || r.PostForm.Get("deleteFiles") != "false" {
@@ -90,7 +98,7 @@ func TestAutomationDuplicateDeleteRequiresOwnershipAndKeepsFiles(t *testing.T) {
 					w.WriteHeader(http.StatusNotFound)
 				}
 			})
-			d := duplicateTestDownloader(server.URL)
+			d := duplicateTestDownloader(server.URL).WithAutomationSourceAddedOn(tt.receipt)
 			if tt.guarded {
 				d = d.WithEffectGuard(func() error { return nil })
 			}

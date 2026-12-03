@@ -172,7 +172,7 @@ func (s *AutomationService) removeDuplicateSource(task repository.AutomationTask
 		return s.repo.CheckDuplicateSourceCleanup(task, s.now(), allDuplicateDestinations)
 	}
 	if native, ok := d.(downloaderclient.Downloader); ok {
-		d = native.WithEffectGuard(authorize)
+		d = native.WithAutomationSourceAddedOn(task.SourceQBAddedOn).WithEffectGuard(authorize)
 	} else if err := authorize(); err != nil {
 		if trackerRejected {
 			s.completeDuplicateSourceCleanup(task, "所有目标站已确认重复，qB 源 Tracker 未确认，保留源任务")
@@ -190,6 +190,11 @@ func (s *AutomationService) removeDuplicateSource(task repository.AutomationTask
 
 // requireOriginalSourceTrackers 阻止移除同一 qB 哈希上已经增添其他站点的源任务。
 func requireOriginalSourceTrackers(task repository.AutomationTask, source siteprofile.Profile, d automationDownloader) error {
+	return verifyAutomationSourceTrackers(task, source, d, false)
+}
+
+// verifyAutomationSourceTrackers 对照冻结源站和本地种子元数据读取 qB 的 Tracker。仅整理标签时允许附加目标 Tracker。
+func verifyAutomationSourceTrackers(task repository.AutomationTask, source siteprofile.Profile, d automationDownloader, allowAdditional bool) error {
 	const maxTorrentBytes = 16 << 20
 	refused := errors.New("qB Tracker 与冻结源种不一致或无法核对")
 	file, err := os.Open(task.TorrentPath)
@@ -241,6 +246,9 @@ func requireOriginalSourceTrackers(task repository.AutomationTask, source sitepr
 			continue
 		}
 		if !slices.Contains(urls, tracker.URL) {
+			if allowAdditional {
+				continue
+			}
 			return refused
 		}
 		matched++
@@ -259,6 +267,9 @@ func (s *AutomationService) verifyDuplicateSourceCleanup(task repository.Automat
 	d, err := s.downloader(task.DownloaderID)
 	if err != nil {
 		return
+	}
+	if native, ok := d.(downloaderclient.Downloader); ok {
+		d = native.WithAutomationSourceAddedOn(task.SourceQBAddedOn)
 	}
 	cleaner, ok := d.(automationDuplicateDownloader)
 	if !ok {

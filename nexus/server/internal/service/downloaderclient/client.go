@@ -22,18 +22,20 @@ import (
 )
 
 type Downloader struct {
-	effectGuard func() error
-	ID          string
-	Name        string
-	Type        string
-	Host        string
-	Username    string
-	Password    string
-	APIKey      string
-	Enabled     bool
-	UseProxy    bool
-	ProxyPort   int
-	ProxyToken  string
+	effectGuard             func() error
+	automationSourceAddedOn int64
+	automationTagContext    context.Context
+	ID                      string
+	Name                    string
+	Type                    string
+	Host                    string
+	Username                string
+	Password                string
+	APIKey                  string
+	Enabled                 bool
+	UseProxy                bool
+	ProxyPort               int
+	ProxyToken              string
 }
 
 // TrafficStats 统一描述下载器实时速度与累计流量统计。
@@ -494,12 +496,20 @@ func (d Downloader) ExportTorrent(hash string) ([]byte, error) {
 
 type qbClient struct {
 	effectGuard func() error
+	context     context.Context
 	host        string
 	username    string
 	password    string
 	client      *http.Client
 	isLoggedIn  bool
 	apiKey      string
+}
+
+func (c *qbClient) requestContext() context.Context {
+	if c.context != nil {
+		return c.context
+	}
+	return context.Background()
 }
 
 func newQBClient(d Downloader) (*qbClient, error) {
@@ -527,7 +537,7 @@ func newQBClientWithTransport(d Downloader, transport http.RoundTripper) (*qbCli
 }
 
 func (c *qbClient) Login() error {
-	return c.login(context.Background())
+	return c.login(c.requestContext())
 }
 
 func (c *qbClient) login(ctx context.Context) error {
@@ -620,7 +630,7 @@ func qbIsSessionCookie(cookie *http.Cookie) bool {
 }
 
 func (c *qbClient) PostForm(endpoint string, values url.Values) ([]byte, error) {
-	return c.postForm(context.Background(), endpoint, values)
+	return c.postForm(c.requestContext(), endpoint, values)
 }
 
 func (c *qbClient) postForm(ctx context.Context, endpoint string, values url.Values) ([]byte, error) {
@@ -672,7 +682,7 @@ func (c *qbClient) PostMultipart(endpoint string, body io.Reader, contentType st
 }
 
 func (c *qbClient) Get(endpoint string, params url.Values) ([]byte, error) {
-	return c.get(context.Background(), endpoint, params)
+	return c.get(c.requestContext(), endpoint, params)
 }
 
 func (c *qbClient) get(ctx context.Context, endpoint string, params url.Values) ([]byte, error) {
@@ -690,11 +700,10 @@ func (c *qbClient) get(ctx context.Context, endpoint string, params url.Values) 
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("qB 请求失败: HTTP %d", resp.StatusCode)
 	}
-	return body, nil
+	return io.ReadAll(resp.Body)
 }
 
 type transmissionClient struct {
@@ -1307,6 +1316,7 @@ func (d Downloader) automationQB() (*qbClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	c.context = d.automationTagContext
 	if err = c.Login(); err != nil {
 		return nil, errors.New("qB认证或连接失败")
 	}
@@ -1454,7 +1464,7 @@ func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHa
 		return ErrAutomationSourceExists
 	}
 	taskID, _ := strings.CutSuffix(filepath.Base(fileName), ".torrent")
-	return automationAdd(c, data, fileName, savePath, AddTorrentOptions{Tags: []string{automationSourceOwnershipTag(taskID)}})
+	return automationAdd(c, data, fileName, savePath, AddTorrentOptions{Tags: []string{automationSourceDisplayTag, automationSourceOwnershipTag(taskID)}})
 }
 
 // ErrAutomationSourceExists 表示准备提交前发现源种已存在，未向下载器提交添加请求。

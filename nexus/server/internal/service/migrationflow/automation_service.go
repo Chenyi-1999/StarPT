@@ -668,6 +668,7 @@ func (s *AutomationService) Tick(ctx context.Context) {
 			s.processDuplicateSourceCleanups(ctx)
 		}
 		s.processAutomationBatches(ctx, v)
+		s.processAutomationSourceTags(ctx)
 	}
 }
 func (s *AutomationService) failTask(task repository.AutomationTask, message string, review bool) {

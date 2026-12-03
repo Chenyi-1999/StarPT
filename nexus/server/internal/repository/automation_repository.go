@@ -92,6 +92,9 @@ type AutomationTask struct {
 	PublishConfirmedAt        int64    `json:"publish_confirmed_at,omitempty"`
 	DownloadAttempted         bool     `json:"download_attempted"`
 	DownloadProgress          *float64 `json:"download_progress,omitempty"`
+	SourceQBAddedOn           int64    `json:"-" gorm:"column:source_qb_added_on"`
+	SourceTagsCleaned         bool     `json:"-"`
+	SourceTagsRetryAt         int64    `json:"-"`
 	BatchCheck                bool     `json:"batch_check"`
 	BatchCheckedAt            int64    `json:"batch_checked_at,omitempty"`
 	BatchRetryAt              int64    `json:"-"`

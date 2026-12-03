@@ -115,13 +115,17 @@ func (s *AutomationService) finishBatchDuplicate(task repository.AutomationTask,
 		return
 	}
 	if native, ok := d.(downloaderclient.Downloader); ok {
-		d = native.WithEffectGuard(func() error {
+		beforeCleanup := d
+		d = native.WithAutomationSourceAddedOn(task.SourceQBAddedOn).WithEffectGuard(func() error {
 			if err := s.authorizedTask(task, snapshot); err != nil {
 				return err
 			}
 			settings, err := s.settings(s.repo)
 			if err != nil || settings.DuplicateAction != action || settings.DuplicateDirectory != frozen.DuplicateDirectory {
 				return errors.New("重复种子处理设置已改变")
+			}
+			if task.SourceQBAddedOn > 0 {
+				return requireOriginalSourceTrackers(task, snapshot.Source, beforeCleanup)
 			}
 			return nil
 		})

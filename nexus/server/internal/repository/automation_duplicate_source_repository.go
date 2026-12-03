@@ -82,7 +82,8 @@ func (r *AutomationRepository) CheckDuplicateSourceCleanup(task AutomationTask, 
 		if owner.LeaseToken != task.LeaseToken || task.LeaseToken == "" || owner.LeaseUntil <= now.UnixMilli() ||
 			owner.State != AutomationStateDuplicateCleanup || !owner.DuplicateCleanupAttempted ||
 			owner.DownloaderID != task.DownloaderID || owner.InfoHash != task.InfoHash || owner.SavePath != task.SavePath ||
-			owner.TorrentPath != task.TorrentPath || owner.Snapshot != task.Snapshot || !confirmed(group) {
+			owner.TorrentPath != task.TorrentPath || owner.Snapshot != task.Snapshot ||
+			owner.SourceQBAddedOn != task.SourceQBAddedOn || !confirmed(group) {
 			return ErrAutomationFence
 		}
 		return nil

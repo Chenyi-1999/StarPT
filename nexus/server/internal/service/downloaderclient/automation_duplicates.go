@@ -19,6 +19,7 @@ var ErrAutomationDuplicateCleanupPending = errors.New("qB 已接受重复种子�
 
 type automationDuplicateTorrent struct {
 	Hash        string   `json:"hash"`
+	AddedOn     int64    `json:"added_on"`
 	SavePath    string   `json:"save_path"`
 	ContentPath string   `json:"content_path"`
 	State       string   `json:"state"`
@@ -26,6 +27,13 @@ type automationDuplicateTorrent struct {
 	Progress    *float64 `json:"progress"`
 	AmountLeft  *int64   `json:"amount_left"`
 	AutoManaged *bool    `json:"auto_tmm"`
+}
+
+// WithAutomationSourceAddedOn 返回使用已持久化添加时间复核源任务的下载器副本。
+// 添加时间尚未登记时仍使用原有专用标签证明。此方法不访问下载器。
+func (d Downloader) WithAutomationSourceAddedOn(addedOn int64) Downloader {
+	d.automationSourceAddedOn = addedOn
+	return d
 }
 
 func automationSourceOwnershipTag(taskID string) string {
@@ -36,8 +44,8 @@ func automationSourceOwnershipTag(taskID string) string {
 }
 
 // HandleAutomationDuplicate 在写入授权仍有效时处理一个确认重复的自动化源任务。
-// 调用方应已确认 IYUU 命中、持有任务租约并记录此请求不会被盲目重试。
-// qB 必须返回该哈希及由 STARPT 添加的任务标签。delete 仅删除种子记录，move 使用 qB 异步搬移数据。
+// 调用方需确认目标站重复并持有任务租约。qB 必须返回该哈希及能确认任务归属的添加时间或专用标签。
+// delete 仅删除种子记录，move 使用 qB 异步搬移数据。
 func (d Downloader) HandleAutomationDuplicate(hash, taskID, expectedSavePath, action, location string) error {
 	if action == "keep" {
 		return nil
@@ -74,10 +82,11 @@ func (d Downloader) HandleAutomationDuplicate(hash, taskID, expectedSavePath, ac
 	if err != nil {
 		return err
 	}
-	if automationDuplicateComplete(rows, tag, action, location) {
+	addedOn := d.automationSourceAddedOn
+	if automationDuplicateComplete(rows, tag, addedOn, action, location) {
 		return nil
 	}
-	if len(rows) != 1 || !rows[0].ownedBy(tag) {
+	if len(rows) != 1 || !rows[0].matchesSourceOwnership(tag, addedOn) {
 		return errors.New("qB 未确认该种子属于此自动化任务")
 	}
 	row := rows[0]
@@ -86,13 +95,13 @@ func (d Downloader) HandleAutomationDuplicate(hash, taskID, expectedSavePath, ac
 		return errors.New("qB 未确认源任务已完整下载，或保存路径已变化")
 	}
 	if action == "move" {
-		if err = verifyAutomationDuplicateMove(c, row, origin, location, tag); err != nil {
+		if err = verifyAutomationDuplicateMove(c, row, origin, location, tag, addedOn); err != nil {
 			return err
 		}
 	}
 	body, postErr := c.PostForm(endpoint, params)
 	rows, err = automationDuplicateRows(c, hash)
-	if err == nil && automationDuplicateComplete(rows, tag, action, location) {
+	if err == nil && automationDuplicateComplete(rows, tag, addedOn, action, location) {
 		return nil
 	}
 	if postErr == nil {
@@ -129,17 +138,18 @@ func (d Downloader) AutomationDuplicateCleanupComplete(hash, taskID, action, loc
 	if err != nil {
 		return false, err
 	}
-	if len(rows) == 1 && !rows[0].ownedBy(tag) {
+	addedOn := d.automationSourceAddedOn
+	if len(rows) == 1 && !rows[0].matchesSourceOwnership(tag, addedOn) {
 		return false, errors.New("qB 未确认当前种子属于此自动化任务")
 	}
-	return automationDuplicateComplete(rows, tag, action, location), nil
+	return automationDuplicateComplete(rows, tag, addedOn, action, location), nil
 }
 
-func automationDuplicateComplete(rows []automationDuplicateTorrent, tag, action, location string) bool {
+func automationDuplicateComplete(rows []automationDuplicateTorrent, tag string, addedOn int64, action, location string) bool {
 	if action == "delete" {
 		return len(rows) == 0
 	}
-	if len(rows) != 1 || !rows[0].ownedBy(tag) || !rows[0].readyForCleanup() || automationDuplicatePath(rows[0].SavePath) != location {
+	if len(rows) != 1 || !rows[0].matchesSourceOwnership(tag, addedOn) || !rows[0].readyForCleanup() || automationDuplicatePath(rows[0].SavePath) != location {
 		return false
 	}
 	content := automationDuplicatePath(rows[0].ContentPath)
@@ -163,13 +173,21 @@ func automationDuplicateRows(c *qbClient, hash string) ([]automationDuplicateTor
 	return rows, nil
 }
 
-func (row automationDuplicateTorrent) ownedBy(tag string) bool {
+func (row automationDuplicateTorrent) hasTag(tag string) bool {
 	for _, value := range strings.Split(row.Tags, ",") {
 		if strings.TrimSpace(value) == tag {
 			return true
 		}
 	}
 	return false
+}
+
+// matchesSourceOwnership 使用已登记的时间确认精确实例，兼容尚未迁移的旧标签。
+func (row automationDuplicateTorrent) matchesSourceOwnership(tag string, addedOn int64) bool {
+	if addedOn != 0 {
+		return addedOn > 0 && row.AddedOn == addedOn
+	}
+	return row.hasTag(tag)
 }
 
 func (row automationDuplicateTorrent) readyForCleanup() bool {
@@ -181,7 +199,7 @@ func (row automationDuplicateTorrent) readyForCleanup() bool {
 }
 
 // verifyAutomationDuplicateMove 使用 qB 清单防止移动其他种子正在使用或占用目标路径的内容。
-func verifyAutomationDuplicateMove(c *qbClient, row automationDuplicateTorrent, origin, location, tag string) error {
+func verifyAutomationDuplicateMove(c *qbClient, row automationDuplicateTorrent, origin, location, tag string, addedOn int64) error {
 	content := automationDuplicatePath(row.ContentPath)
 	if row.AutoManaged == nil || *row.AutoManaged || content == "" || !automationDuplicateWithin(content, origin) || content == origin || automationDuplicateWithin(location, content) {
 		return errors.New("qB 未确认源种子可从原位置安全移动")
@@ -193,7 +211,7 @@ func verifyAutomationDuplicateMove(c *qbClient, row automationDuplicateTorrent, 
 	sourcePresent := false
 	for _, other := range all {
 		if strings.EqualFold(other.Hash, row.Hash) {
-			if sourcePresent || !other.ownedBy(tag) || automationDuplicatePath(other.SavePath) != origin || automationDuplicatePath(other.ContentPath) != content || other.AutoManaged == nil || *other.AutoManaged || !other.readyForCleanup() {
+			if sourcePresent || !other.matchesSourceOwnership(tag, addedOn) || automationDuplicatePath(other.SavePath) != origin || automationDuplicatePath(other.ContentPath) != content || other.AutoManaged == nil || *other.AutoManaged || !other.readyForCleanup() {
 				return errors.New("qB 源种子已变化，取消移动")
 			}
 			sourcePresent = true
