@@ -362,7 +362,7 @@ func (r *AutomationRepository) DownloadingTasks(limit int) ([]AutomationTaskProg
 func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 	rows := []AutomationReviewTask{}
 	err := r.db.Model(&AutomationTask{}).
-		Select(automationProgressColumns+", publish_attempted, result_url, source_id, snapshot").
+		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, snapshot").
 		Where("state IN ? OR (state = ? AND (message LIKE ? OR message LIKE ?))",
 			[]string{"needs_review", AutomationStateWaitingTarget}, AutomationStateWaitingMedia,
 			"已有人工截图待确认%", "%请在原生资料页%确认截图%").
@@ -374,8 +374,28 @@ func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 type AutomationReviewTask struct {
 	AutomationTaskProgress `gorm:"embedded"`
 	SourceID               string `json:"-"`
+	SourceHash             string `json:"-" gorm:"column:info_hash"`
+	TargetHash             string `json:"-"`
+	PublishConfirmedAt     int64  `json:"-"`
+	DownloadAttempted      bool   `json:"-"`
 	Snapshot               string `json:"-"`
+	ReviewKind             string `json:"review_kind" gorm:"-"`
+	SourceDetailURL        string `json:"source_detail_url,omitempty" gorm:"-"`
 	ReviewURL              string `json:"review_url,omitempty" gorm:"-"`
+	InfoHash               string `json:"info_hash,omitempty" gorm:"-"`
+}
+
+// HasReviewMaintenanceSeed 验证维护页的站点和种子 ID 只会命中此任务的原始种子记录。
+func (r *AutomationRepository) HasReviewMaintenanceSeed(torrentID, siteName, hash string) (bool, error) {
+	var rows []struct{ Hash, SiteName string }
+	site := strings.ToLower(siteName)
+	err := r.db.Table("seed_parameters").Select("hash, site_name").
+		Where("torrent_id = ? AND (LOWER(site_name) = ? OR LOWER(nickname) = ?)", torrentID, site, site).
+		Limit(2).Find(&rows).Error
+	if err != nil {
+		return false, err
+	}
+	return len(rows) == 1 && strings.EqualFold(rows[0].Hash, hash) && strings.EqualFold(rows[0].SiteName, siteName), nil
 }
 
 // RecentAutomationOutcomes 返回近期没有单独站点发布回执的自动化终态。

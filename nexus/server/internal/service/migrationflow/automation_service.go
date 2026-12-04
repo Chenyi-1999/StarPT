@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -449,14 +448,7 @@ func (s *AutomationService) listReviewTasks(ctx context.Context, preview bool) (
 		rows = rows[:automationDashboardPreviewLimit]
 	}
 	for i := range rows {
-		row := &rows[i]
-		if row.State == repository.AutomationStateWaitingMedia {
-			var snapshot automationSnapshot
-			if json.Unmarshal([]byte(row.Snapshot), &snapshot) == nil && row.SourceID != "" && snapshot.Source.NativeName() != "" {
-				query := url.Values{"torrent_id": {row.SourceID}, "site_name": {snapshot.Source.NativeName()}}
-				row.ReviewURL = "/seed-maintenance?" + query.Encode()
-			}
-		}
+		s.presentAutomationReviewTask(ctx, &rows[i])
 	}
 	return map[string]any{"success": true, "tasks": rows, "total": total}, 200
 }

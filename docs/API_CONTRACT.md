@@ -118,6 +118,7 @@ This section describes the native Go service and its authenticated `/api/v1` mac
 - `prefer_official` and `target_absent_priority` remain readable and writable for old clients. They are deprecated, returned for compatibility, and have no effect on the hard filters above.
 - Candidate preview exposes eligibility and skip reasons. Candidate `size` is the complete torrent size in bytes; clients should display it in a human-readable unit. A UI toggle or an API patch cannot weaken these checks.
 - `GET /api/automation/tasks?active=1` uses the administrator session and returns ongoing tasks for the workbench. `download_progress` is the latest qB fraction from 0 to 1 when available. Other phases use the task state and message.
+- `GET /api/automation/tasks?review=1` returns a read-only review kind and the applicable source detail, maintenance, and verified target-detail links. The review kind distinguishes unknown source qB adds, missing target publication receipts, confirmed publications waiting for qB seeding checks, target duplicate checks, and pending screenshot review. Only the relevant source or target hash is exposed when qB needs to be checked. Historical or incomplete records can omit links.
 - Candidate rows include `detail_url` when their source profile provides a valid same-origin HTTP(S) detail address without credentials. The field may also be present on skipped rows so administrators can inspect the source reason.
 
 ## 首页任务与草稿媒体补全

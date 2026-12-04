@@ -428,16 +428,6 @@
           </div>
         </template>
         <div id="automation-records" v-show="recordsExpanded">
-          <div v-if="reviewTasks.length" class="review-notice">
-            <span>{{ reviewTasks.length }} 条任务需要人工核对</span>
-            <button
-              class="quiet-link"
-              type="button"
-              @click="scrollToPanel('automation-review-panel')"
-            >
-              前往核对
-            </button>
-          </div>
           <el-tabs v-model="recordTab">
             <el-tab-pane label="下载任务" name="tasks">
               <el-table :data="tasks" empty-text="暂无任务" class="automation-table">
@@ -461,25 +451,36 @@
                   <template #default="{ row }">
                     <div class="record-actions">
                       <el-button
-                        v-if="canRetry(row)"
+                        v-if="hasReviewTask(row)"
+                        type="primary"
+                        link
+                        @click="openReviewTask(row.id)"
+                      >
+                        核对详情
+                      </el-button>
+                      <el-button
+                        v-if="!hasReviewTask(row) && canRetry(row)"
                         :disabled="!pluginEnabled"
                         link
                         @click="act(row, 'retry')"
                       >
                         {{ row.state === 'waiting_target' ? '重新核对' : '重试' }}
                       </el-button>
-                      <el-button v-if="canReconcile(row)" link @click="reconcile(row)"
+                      <el-button
+                        v-if="!hasReviewTask(row) && canReconcile(row)"
+                        link
+                        @click="reconcile(row)"
                         >提交核对链接</el-button
                       >
                       <el-link
-                        v-if="safeDetailUrl(row.result_url)"
+                        v-if="!hasReviewTask(row) && safeDetailUrl(row.result_url)"
                         :href="safeDetailUrl(row.result_url)"
                         target="_blank"
                         rel="noopener noreferrer"
                         >目标详情</el-link
                       >
                       <el-button
-                        v-if="canCancel(row)"
+                        v-if="!hasReviewTask(row) && canCancel(row)"
                         link
                         type="danger"
                         @click="act(row, 'cancel')"
@@ -511,93 +512,116 @@
                 </el-table-column>
               </el-table>
             </el-tab-pane>
+            <el-tab-pane
+              :label="reviewTasks.length ? `待核对 (${reviewTasks.length})` : '待核对'"
+              name="review"
+            >
+              <div id="automation-review-panel" tabindex="-1" v-loading="reviewLoading">
+                <el-alert
+                  v-if="reviewError"
+                  :title="reviewError"
+                  type="error"
+                  show-icon
+                  :closable="false"
+                />
+                <ul v-if="reviewTasks.length" class="review-list">
+                  <li
+                    v-for="task in reviewTasks"
+                    :id="`automation-review-${task.id}`"
+                    :key="task.id"
+                    :class="{ 'review-item--focused': focusedReviewId === task.id }"
+                    class="review-item"
+                    tabindex="-1"
+                  >
+                    <div class="review-item__content">
+                      <div class="review-item__heading">
+                        <strong>{{ task.title || `任务 ${task.id}` }}</strong>
+                        <el-tag type="warning" effect="plain">{{ reviewLabel(task) }}</el-tag>
+                      </div>
+                      <p class="row-meta">
+                        {{ siteName(task.source) }} → {{ siteName(task.target) }}
+                      </p>
+                      <p v-if="task.message" class="row-meta">{{ task.message }}</p>
+                      <p v-if="reviewHint(task)" class="review-item__hint">
+                        {{ reviewHint(task) }}
+                      </p>
+                    </div>
+                    <input
+                      v-if="reviewInfoHash(task)"
+                      :id="`automation-review-hash-${task.id}`"
+                      class="review-item__hash"
+                      aria-label="qB 种子哈希"
+                      spellcheck="false"
+                      readonly
+                      :value="reviewInfoHash(task)"
+                    />
+                    <div class="review-item__actions">
+                      <a
+                        v-if="safeDetailUrl(task.source_detail_url)"
+                        :href="safeDetailUrl(task.source_detail_url)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="review-action-link"
+                      >
+                        源站种子
+                      </a>
+                      <router-link
+                        v-if="safeMaintenanceUrl(task.review_url)"
+                        :to="safeMaintenanceUrl(task.review_url)"
+                        class="review-action-link"
+                      >
+                        {{ task.state === 'waiting_media' ? '核对截图' : '打开种子维护' }}
+                      </router-link>
+                      <a
+                        v-if="safeDetailUrl(task.result_url)"
+                        :href="safeDetailUrl(task.result_url)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="review-action-link"
+                      >
+                        目标站种子
+                      </a>
+                      <a
+                        v-else-if="reviewTargetSiteUrl(task)"
+                        :href="reviewTargetSiteUrl(task)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="review-action-link"
+                      >
+                        打开目标站
+                      </a>
+                      <el-button v-if="reviewInfoHash(task)" @click="copyReviewHash(task)">
+                        复制哈希
+                      </el-button>
+                      <el-button
+                        v-if="task.state === 'waiting_target'"
+                        :disabled="!pluginEnabled"
+                        @click="act(task, 'retry')"
+                      >
+                        重新核对
+                      </el-button>
+                      <el-button v-if="canReconcile(task)" type="primary" @click="reconcile(task)">
+                        提交核对链接
+                      </el-button>
+                      <el-button
+                        v-if="canCancel(task)"
+                        class="review-cancel"
+                        type="danger"
+                        link
+                        @click="act(task, 'cancel')"
+                      >
+                        取消任务
+                      </el-button>
+                    </div>
+                  </li>
+                </ul>
+                <p v-else-if="!reviewLoading && !reviewError" class="review-empty">
+                  目前没有需要人工处理的任务。
+                </p>
+              </div>
+            </el-tab-pane>
           </el-tabs>
         </div>
-      </el-card>
-      <el-card
-        v-if="reviewTasks.length || reviewError"
-        id="automation-review-panel"
-        tabindex="-1"
-        shadow="never"
-        class="panel review-panel"
-      >
-        <template #header>
-          <div class="card-head">
-            <div>
-              <strong>待核对任务</strong>
-              <el-tag v-if="reviewTasks.length" class="review-count" type="warning" effect="plain">
-                {{ reviewTasks.length }}
-              </el-tag>
-            </div>
-            <el-button size="small" :loading="reviewLoading" @click="loadReviewTasks"
-              >刷新</el-button
-            >
-          </div>
-        </template>
-        <el-alert
-          v-if="reviewError"
-          :title="reviewError"
-          type="error"
-          show-icon
-          :closable="false"
-        />
-        <ul v-else class="review-list">
-          <li
-            v-for="task in reviewTasks"
-            :id="`automation-review-${task.id}`"
-            :key="task.id"
-            class="review-item"
-            tabindex="-1"
-          >
-            <div class="review-item__content">
-              <strong>{{ task.title || `任务 ${task.id}` }}</strong>
-              <span class="review-item__target">{{ task.target || '目标站未知' }}</span>
-              <span>{{ task.message || taskStatus(task).label }}</span>
-              <a
-                v-if="safeDetailUrl(task.result_url)"
-                :href="safeDetailUrl(task.result_url)"
-                target="_blank"
-                rel="noopener noreferrer"
-                >查看目标详情</a
-              >
-            </div>
-            <div class="review-item__actions">
-              <router-link
-                v-if="task.review_url?.startsWith('/seed-maintenance')"
-                :to="task.review_url"
-                class="review-action-link"
-              >
-                核对截图
-              </router-link>
-              <el-button
-                v-if="task.state === 'waiting_target'"
-                :disabled="!pluginEnabled"
-                @click="act(task, 'retry')"
-              >
-                重新核对
-              </el-button>
-              <el-button v-else-if="canReconcile(task)" type="primary" @click="reconcile(task)">
-                提交核对链接
-              </el-button>
-              <el-button
-                v-else-if="canRetry(task)"
-                :disabled="!pluginEnabled"
-                @click="act(task, 'retry')"
-              >
-                重试
-              </el-button>
-              <el-button
-                v-else-if="canCancel(task)"
-                type="danger"
-                plain
-                @click="act(task, 'cancel')"
-              >
-                取消任务
-              </el-button>
-            </div>
-          </li>
-          <li v-if="!reviewTasks.length" class="review-empty">目前没有需要人工处理的任务。</li>
-        </ul>
       </el-card>
     </div>
   </section>
@@ -639,6 +663,13 @@ type PreviewSnapshot = {
   source_digest?: string | null
   target_digest?: string | null
 }
+type ReviewKind =
+  | 'source_add_unknown'
+  | 'target_publish_unknown'
+  | 'target_seeding_check'
+  | 'target_duplicate_check'
+  | 'screenshot_review'
+  | 'result_unknown'
 type AutomationTask = {
   id: string
   state: string
@@ -647,6 +678,9 @@ type AutomationTask = {
   target?: string
   message?: string
   review_url?: string
+  source_detail_url?: string
+  review_kind?: ReviewKind
+  info_hash?: string
   publish_attempted?: boolean
   result_url?: string
 }
@@ -667,6 +701,20 @@ const safeDetailUrl = (value?: string): string => {
     const url = new URL(value)
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return ''
     return url.href
+  } catch {
+    return ''
+  }
+}
+const safeMaintenanceUrl = (value?: string): string => {
+  if (!value?.startsWith('/seed-maintenance?')) return ''
+  try {
+    const url = new URL(value, window.location.origin)
+    return url.origin === window.location.origin &&
+      url.pathname === '/seed-maintenance' &&
+      url.searchParams.get('torrent_id') &&
+      url.searchParams.get('site_name')
+      ? url.pathname + url.search
+      : ''
   } catch {
     return ''
   }
@@ -767,10 +815,12 @@ const loading = ref(false),
   previewExpanded = ref(true),
   recordsExpanded = ref(true),
   runs = ref<AutomationRun[]>([]),
-  recordTab = ref<'tasks' | 'runs'>('tasks'),
+  recordTab = ref<'tasks' | 'runs' | 'review'>('tasks'),
+  focusedReviewId = ref(''),
   now = ref(Date.now()),
   quota = ref<Record<string, unknown>>({})
 let previewRequestId = 0
+let reviewRequest: Promise<void> | undefined
 let reviewTimer: ReturnType<typeof setInterval> | undefined
 let runTimer: ReturnType<typeof setInterval> | undefined
 let countdownTimer: ReturnType<typeof setInterval> | undefined
@@ -921,6 +971,86 @@ const rulesSummary = computed(() => {
   const targets = form.target_sites.map(siteName)
   return `${siteName(form.source_site)} → ${targets.length ? targets.join('、') : '未设置目标站'}`
 })
+const reviewTaskIds = computed(() => new Set(reviewTasks.value.map((task) => task.id)))
+const hasReviewTask = (task: AutomationTask) =>
+  task.state === 'needs_review' ||
+  task.state === 'waiting_target' ||
+  reviewTaskIds.value.has(task.id)
+const reviewKind = (task: AutomationTask): ReviewKind => {
+  if (task.review_kind) return task.review_kind
+  if (task.state === 'waiting_media') return 'screenshot_review'
+  if (task.state === 'waiting_target') return 'target_duplicate_check'
+  return task.publish_attempted ? 'target_publish_unknown' : 'result_unknown'
+}
+const reviewLabels: Record<ReviewKind, string> = {
+  source_add_unknown: 'qB 添加待核对',
+  target_publish_unknown: '发布结果待核对',
+  target_seeding_check: '已发布 · 补种待核对',
+  target_duplicate_check: '目标站查重待核对',
+  screenshot_review: '截图待确认',
+  result_unknown: '结果待核对',
+}
+const reviewLabel = (task: AutomationTask) =>
+  reviewLabels[reviewKind(task)] || taskStatus(task).label
+const reviewInfoHash = (task: AutomationTask) =>
+  ['source_add_unknown', 'target_seeding_check'].includes(reviewKind(task)) &&
+  /^[a-f0-9]{40}$/i.test(task.info_hash ?? '')
+    ? (task.info_hash ?? '')
+    : ''
+const reviewTargetSiteUrl = (task: AutomationTask) =>
+  ['target_duplicate_check', 'target_publish_unknown', 'target_seeding_check'].includes(
+    reviewKind(task),
+  )
+    ? safeDetailUrl(sites.value.find((site) => site.id === task.target)?.baseURL)
+    : ''
+const reviewHint = (task: AutomationTask) => {
+  switch (reviewKind(task)) {
+    case 'source_add_unknown':
+      return reviewInfoHash(task)
+        ? '在 qB 里按此哈希查找任务，并核对保存目录。'
+        : '在 qB 里按种名查找任务，并核对保存目录。'
+    case 'target_publish_unknown':
+      return safeDetailUrl(task.result_url)
+        ? '打开目标站种子确认内容，也可以提交详情链接让 StarPT 核对。'
+        : '在目标站按种名查找。找到后，用「提交核对链接」登记详情页。'
+    case 'target_seeding_check':
+      return reviewInfoHash(task)
+        ? '目标站已确认发布。复制目标哈希，在 qB 核对做种任务。'
+        : '目标站已确认发布。打开目标种子详情，在 qB 核对做种任务。'
+    case 'target_duplicate_check':
+      return '核对目标站是否已有这条种子，或用「重新核对」再次查询。'
+    case 'screenshot_review':
+      return safeMaintenanceUrl(task.review_url) ? '打开种子维护，核对并确认截图。' : ''
+    default:
+      return ''
+  }
+}
+const copyReviewHash = async (task: AutomationTask) => {
+  const hash = reviewInfoHash(task)
+  if (!hash) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(hash)
+      ElMessage.success('已复制种子哈希')
+      return
+    }
+  } catch {
+    // 剪贴板不可用时选中已显示的哈希。
+  }
+  const input = document.getElementById(`automation-review-hash-${task.id}`)
+  if (!(input instanceof HTMLInputElement)) return
+  input.focus({ preventScroll: true })
+  input.select()
+  try {
+    if (document.execCommand('copy')) {
+      ElMessage.success('已复制种子哈希')
+      return
+    }
+  } catch {
+    // 保留选区，供用户手动复制。
+  }
+  ElMessage.info('已选中哈希，可以手动复制')
+}
 const eligibleCount = computed(
   () => candidates.value.filter((candidate) => candidate.eligible).length,
 )
@@ -996,6 +1126,27 @@ const onSectionKeydown = (event: KeyboardEvent, section: WorkflowSection) => {
   event.preventDefault()
   selectSection(next.id)
   document.getElementById(`automation-${next.id}-tab`)?.focus({ preventScroll: true })
+}
+const showReviewTab = (id: string) => {
+  selectSection('records')
+  recordTab.value = 'review'
+  focusedReviewId.value = id
+}
+const revealReview = async (id: string) => {
+  await nextTick()
+  const taskId = id && reviewTaskIds.value.has(id) ? `automation-review-${id}` : ''
+  await scrollToPanel(taskId || 'automation-review-panel', taskId ? 'center' : 'start')
+}
+const openReviewTask = async (id: string) => {
+  showReviewTab(id)
+  if (!reviewTaskIds.value.has(id)) await loadReviewTasks()
+  if (
+    activeSection.value === 'records' &&
+    recordTab.value === 'review' &&
+    focusedReviewId.value === id
+  ) {
+    await revealReview(id)
+  }
 }
 const showRunRecords = () => {
   selectSection('records')
@@ -1098,20 +1249,26 @@ const pollRuns = async () => {
     runPolling = false
   }
 }
-const loadReviewTasks = async () => {
-  if (reviewLoading.value) return
+const loadReviewTasks = () => {
+  if (reviewRequest) return reviewRequest
   reviewLoading.value = true
   reviewError.value = ''
-  try {
-    const response = await axios.get('/api/automation/tasks', { params: { review: 1 } })
-    reviewTasks.value = Array.isArray(response.data?.tasks) ? response.data.tasks : []
-  } catch (e) {
-    reviewError.value = axios.isAxiosError(e)
-      ? e.response?.data?.message || e.response?.data?.error || e.message
-      : '待核对任务加载失败'
-  } finally {
-    reviewLoading.value = false
-  }
+  reviewRequest = axios
+    .get('/api/automation/tasks', { params: { review: 1 } })
+    .then((response) => {
+      if (!Array.isArray(response.data?.tasks)) throw new Error('待核对任务格式无效')
+      reviewTasks.value = response.data.tasks
+    })
+    .catch((e) => {
+      reviewError.value = axios.isAxiosError(e)
+        ? e.response?.data?.message || e.response?.data?.error || e.message
+        : '待核对任务加载失败'
+    })
+    .finally(() => {
+      reviewLoading.value = false
+      reviewRequest = undefined
+    })
+  return reviewRequest
 }
 const payload = () => ({
   ...form,
@@ -1301,10 +1458,19 @@ const act = async (task: AutomationTask, action: 'cancel' | 'retry') => {
 }
 const reconcile = async (task: AutomationTask) => {
   try {
-    const result = await ElMessageBox.prompt('粘贴目标站详情页链接用于人工对账', '对账链接', {
-      inputPattern: /^https:\/\//,
-      inputErrorMessage: '请输入 HTTPS 链接',
-    })
+    const seededCheck = reviewKind(task) === 'target_seeding_check'
+    const receipt = safeDetailUrl(task.result_url)
+    const result = await ElMessageBox.prompt(
+      seededCheck
+        ? '确认目标站详情页。插件启用时，StarPT 会核对载荷，并尝试补加缺失的做种任务。'
+        : '粘贴目标站详情页，StarPT 会核对是否已发布这条种子。',
+      seededCheck ? '核对目标做种' : '核对目标站详情',
+      {
+        inputValue: receipt.startsWith('https://') ? receipt : '',
+        inputPattern: /^https:\/\//,
+        inputErrorMessage: '请输入 HTTPS 链接',
+      },
+    )
     const value =
       typeof result === 'string'
         ? result
@@ -1328,14 +1494,16 @@ watch(
   () => route.query.review,
   async (value) => {
     if (value === undefined || value === null || value === '') return
-    selectSection('records')
-    await loadReviewTasks()
-    if (route.query.review !== value || activeSection.value !== 'records') return
     const taskId = typeof value === 'string' && value !== 'all' ? value : ''
-    await scrollToPanel(
-      taskId ? `automation-review-${taskId}` : 'automation-review-panel',
-      'center',
-    )
+    showReviewTab(taskId)
+    await loadReviewTasks()
+    if (
+      route.query.review === value &&
+      activeSection.value === 'records' &&
+      recordTab.value === 'review'
+    ) {
+      await revealReview(taskId)
+    }
   },
   { immediate: true },
 )
@@ -1443,8 +1611,7 @@ onUnmounted(() => {
   font-weight: 500;
 }
 
-.cooldown-banner,
-.review-notice {
+.cooldown-banner {
   display: flex;
   min-width: 0;
   align-items: center;
@@ -1792,58 +1959,86 @@ onUnmounted(() => {
   white-space: normal;
 }
 
-.review-panel {
-  border-color: var(--el-color-warning-light-5);
+#automation-review-panel {
+  min-height: 56px;
+  scroll-margin: 96px;
 }
 
-.review-count {
-  margin-left: 8px;
+#automation-review-panel > .el-alert {
+  margin-bottom: 10px;
 }
 
 .review-list {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
 .review-item {
-  display: flex;
+  display: grid;
   min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px;
+  justify-items: start;
+  gap: 9px;
+  padding: 12px;
   border: 1px solid var(--star-border);
   border-radius: 8px;
   background: var(--star-surface-muted);
   scroll-margin: 96px;
 }
 
+.review-item--focused {
+  border-color: var(--star-accent);
+}
+
 .review-item__content {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 4px;
   overflow-wrap: anywhere;
 }
 
-.review-item__content > span,
-.review-item__content > a,
-.review-empty {
-  color: var(--star-muted);
-  font-size: 0.8125rem;
+.review-item__content p {
+  margin: 0;
 }
 
-.review-item__target {
-  color: var(--el-text-color-regular) !important;
-}
-
+.review-item__heading,
 .review-item__actions {
   display: flex;
-  flex: 0 0 auto;
+  min-width: 0;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 6px 8px;
+}
+
+.review-item__hint {
+  color: var(--el-text-color-regular);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.review-empty {
+  color: var(--star-muted);
+  font-size: 0.875rem;
+}
+
+.review-item__hash {
+  box-sizing: border-box;
+  width: min(100%, 48ch);
+  padding: 6px 8px;
+  border: 1px solid var(--star-border);
+  border-radius: 6px;
+  background: var(--star-surface);
+  color: var(--star-ink);
+  font:
+    0.8125rem ui-monospace,
+    Consolas,
+    monospace;
+}
+
+.review-item__actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .review-action-link {
@@ -1853,14 +2048,25 @@ onUnmounted(() => {
   padding: 0 10px;
   border: 1px solid var(--star-border-strong);
   border-radius: 6px;
+  background: var(--star-surface);
   color: var(--star-accent);
   font-size: 0.875rem;
   text-decoration: none;
 }
 
-.review-notice {
-  justify-content: space-between;
-  padding: 3px 9px;
+.review-action-link:hover {
+  border-color: var(--star-accent);
+  background: var(--star-accent-soft);
+}
+
+.review-action-link:focus-visible,
+.review-item__hash:focus-visible {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 2px;
+}
+
+.review-cancel {
+  margin-inline-start: 4px;
 }
 
 @container automation (max-width: 41rem) {
@@ -1907,9 +2113,9 @@ onUnmounted(() => {
     padding: 10px;
   }
 
-  .review-item {
-    align-items: flex-start;
-    flex-direction: column;
+  .review-action-link,
+  .review-item__actions :deep(.el-button) {
+    min-height: 38px;
   }
 }
 
