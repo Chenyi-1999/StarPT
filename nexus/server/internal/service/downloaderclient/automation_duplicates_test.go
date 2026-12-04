@@ -31,7 +31,7 @@ func TestAutomationSourceAddMarksOwnership(t *testing.T) {
 			writes.Add(1)
 			if err := r.ParseMultipartForm(64 << 10); err != nil {
 				t.Errorf("parse source add: %v", err)
-			} else if !sameStrings(strings.Split(r.FormValue("tags"), ","), []string{automationSourceDisplayTag, duplicateTestTag}) || r.FormValue("autoTMM") != "false" {
+			} else if !sameStrings(strings.Split(r.FormValue("tags"), ","), []string{AutomationSourceTagUnstarted, duplicateTestTag}) || r.FormValue("autoTMM") != "false" {
 				t.Errorf("source add lacks the ownership tag and safe path mode: %v", r.PostForm)
 			}
 			fmt.Fprint(w, "Ok.")
@@ -68,10 +68,10 @@ func TestAutomationDuplicateDeleteRequiresOwnershipAndKeepsFiles(t *testing.T) {
 		{"similar tag", duplicateTestTag + "-suffix", "/nas/data", true, 0, 0, false},
 		{"moved by user", duplicateTestTag, "/nas/other", true, 0, 0, false},
 		{"missing authorization", duplicateTestTag, "/nas/data", false, 0, 0, false},
-		{"persistent ownership after label removal", automationSourceDisplayTag, "/nas/data", true, 200, 200, true},
+		{"persistent ownership after label removal", AutomationSourceTagCompleted, "/nas/data", true, 200, 200, true},
 		{"replacement with old marker", duplicateTestTag, "/nas/data", true, 200, 201, false},
 		{"receipt with unknown timestamp", duplicateTestTag, "/nas/data", true, 200, 0, false},
-		{"receipt with changed path", automationSourceDisplayTag, "/nas/other", true, 200, 200, false},
+		{"receipt with changed path", AutomationSourceTagInProgress, "/nas/other", true, 200, 200, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var removed atomic.Bool

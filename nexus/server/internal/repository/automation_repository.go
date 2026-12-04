@@ -98,6 +98,7 @@ type AutomationTask struct {
 	SourceQBAddedOn           int64    `json:"-" gorm:"column:source_qb_added_on"`
 	SourceTagsCleaned         bool     `json:"-"`
 	SourceTagsRetryAt         int64    `json:"-"`
+	SourceTagStatus           string   `json:"-" gorm:"size:24"`
 	BatchCheck                bool     `json:"batch_check"`
 	BatchCheckedAt            int64    `json:"batch_checked_at,omitempty"`
 	BatchRetryAt              int64    `json:"-"`

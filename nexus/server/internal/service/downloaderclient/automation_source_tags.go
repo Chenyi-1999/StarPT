@@ -9,7 +9,16 @@ import (
 	"strings"
 )
 
-const automationSourceDisplayTag = "自动转种"
+const (
+	// AutomationSourceTagUnstarted 表示源种尚未进入转种阶段。
+	AutomationSourceTagUnstarted = "未转种"
+	// AutomationSourceTagInProgress 表示源种的目标站尚未全部转种成功。
+	AutomationSourceTagInProgress = "正在转种"
+	// AutomationSourceTagCompleted 表示源种的目标站已全部转种成功。
+	AutomationSourceTagCompleted = "完成转种"
+
+	automationLegacySourceDisplayTag = "自动转种"
+)
 
 var errAutomationSourceIdentity = errors.New("qB 未确认自动转种源任务的身份")
 
@@ -73,10 +82,17 @@ func (d Downloader) ReadAutomationSourceCompletion(hash, taskID, savePath string
 	return row.AddedOn, nil
 }
 
-// NormalizeAutomationSourceTags 统一已登记源种的显示标签，清理它的临时标记。
+// NormalizeAutomationSourceTags 同步已登记源种的转种状态标签，清理它的临时标记。
 // 保留其他种子和标签，只有确认标记已无引用才删除全局标签。每次写入由调用方重新授权。
-// 添加时间为零时只检查和清理无引用的全局标签。
-func (d Downloader) NormalizeAutomationSourceTags(hash, taskID, savePath string, addedOn int64) error {
+// 添加时间为零时只检查和清理无引用的全局标签，允许省略状态标签。
+func (d Downloader) NormalizeAutomationSourceTags(hash, taskID, savePath string, addedOn int64, statusTag string) error {
+	if statusTag != "" || addedOn != 0 {
+		switch statusTag {
+		case AutomationSourceTagUnstarted, AutomationSourceTagInProgress, AutomationSourceTagCompleted:
+		default:
+			return errors.New("无效的自动转种源任务状态标签")
+		}
+	}
 	hash = strings.ToLower(hash)
 	marker, origin := automationSourceOwnershipTag(taskID), automationDuplicatePath(savePath)
 	if d.effectGuard == nil || addedOn < 0 || marker == "" || origin == "" || !automationSourceHash.MatchString(hash) {
@@ -88,46 +104,66 @@ func (d Downloader) NormalizeAutomationSourceTags(hash, taskID, savePath string,
 	}
 	defer c.client.CloseIdleConnections()
 	if addedOn > 0 {
-		if err := normalizeAutomationTorrentTag(c, hash, marker, origin, addedOn); err != nil {
+		if err := normalizeAutomationTorrentTag(c, hash, marker, origin, addedOn, statusTag); err != nil {
 			return err
 		}
 	}
 	return pruneAutomationSourceTag(c, marker)
 }
 
-// normalizeAutomationTorrentTag 先确认显示标签已存在，再移除同一实例上的专用标签。
-func normalizeAutomationTorrentTag(c *qbClient, hash, marker, origin string, addedOn int64) error {
+// normalizeAutomationTorrentTag 先核实新状态标签，再移除同一实例上的旧状态和本任务标记。
+func normalizeAutomationTorrentTag(c *qbClient, hash, marker, origin string, addedOn int64, statusTag string) error {
 	row, err := automationSourceInstance(c, hash, origin, addedOn)
-	if err != nil || row == nil || !row.hasTag(marker) {
+	if err != nil {
 		return err
 	}
-	if !row.hasTag(automationSourceDisplayTag) {
-		if err := postAutomationTag(c, "torrents/addTags", url.Values{"hashes": {hash}, "tags": {automationSourceDisplayTag}}); err != nil {
+	if !row.hasTag(statusTag) {
+		if err := postAutomationTag(c, "torrents/addTags", url.Values{"hashes": {hash}, "tags": {statusTag}}); err != nil {
 			return err
 		}
 		row, err = automationSourceInstance(c, hash, origin, addedOn)
-		if err != nil || row == nil || !row.hasTag(automationSourceDisplayTag) {
-			return errors.New("qB 未确认自动转种显示标签")
+		if err != nil {
+			return err
 		}
-		if !row.hasTag(marker) {
-			return nil
+		if !row.hasTag(statusTag) {
+			return errors.New("qB 未确认自动转种状态标签")
 		}
 	}
-	if err := postAutomationTag(c, "torrents/removeTags", url.Values{"hashes": {hash}, "tags": {marker}}); err != nil {
+	stale := staleAutomationSourceTags(row, marker, statusTag)
+	if len(stale) == 0 {
+		return nil
+	}
+	if err := postAutomationTag(c, "torrents/removeTags", url.Values{"hashes": {hash}, "tags": {strings.Join(stale, ",")}}); err != nil {
 		return err
 	}
 	row, err = automationSourceInstance(c, hash, origin, addedOn)
-	if err != nil || row == nil || row.hasTag(marker) || !row.hasTag(automationSourceDisplayTag) {
-		return errors.New("qB 未确认自动转种临时标签已移除")
+	if err != nil {
+		return err
+	}
+	if !row.hasTag(statusTag) || len(staleAutomationSourceTags(row, marker, statusTag)) != 0 {
+		return errors.New("qB 未确认自动转种标签替换")
 	}
 	return nil
+}
+
+func staleAutomationSourceTags(row *automationDuplicateTorrent, marker, statusTag string) []string {
+	var stale []string
+	for _, tag := range []string{marker, automationLegacySourceDisplayTag, AutomationSourceTagUnstarted, AutomationSourceTagInProgress, AutomationSourceTagCompleted} {
+		if tag != statusTag && row.hasTag(tag) {
+			stale = append(stale, tag)
+		}
+	}
+	return stale
 }
 
 // automationSourceInstance 根据已登记的添加时间和保存路径复核同一哈希的 qB 实例。
 func automationSourceInstance(c *qbClient, hash, origin string, addedOn int64) (*automationDuplicateTorrent, error) {
 	rows, err := automationDuplicateRows(c, hash)
-	if err != nil || len(rows) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, errAutomationSourceIdentity
 	}
 	row := &rows[0]
 	if row.AddedOn != addedOn || automationDuplicatePath(row.SavePath) != origin {

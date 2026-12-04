@@ -61,6 +61,8 @@ func automationSourceReadbackFixture(t *testing.T, runStatus string, priorReceip
 		Snapshot: string(raw), DownloaderID: settings.DownloaderID, SavePath: settings.SavePath,
 		TorrentPath: torrentPath, InfoHash: meta.InfoHash, DownloadAttempted: true,
 		SourceQBAddedOn: priorReceipt, SourceTagsCleaned: true,
+		// 本组测试走正常轮询来验证源种回读，独立的标签同步尚未到期。
+		SourceTagsRetryAt: now.Add(time.Hour).UnixMilli(),
 	}
 	if runStatus != "" {
 		task.BatchCheck, task.RunID = true, "original-batch"

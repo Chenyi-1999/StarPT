@@ -17,6 +17,7 @@ type automationSourceTagFake struct {
 	receipt int64
 	reads   int
 	writes  int
+	status  []string
 	onWrite func(int64) error
 }
 
@@ -25,8 +26,9 @@ func (f *automationSourceTagFake) ReadAutomationSourceReceipt(_, _, _ string) (i
 	return f.receipt, nil
 }
 
-func (f *automationSourceTagFake) NormalizeAutomationSourceTags(_, _, _ string, addedOn int64) error {
+func (f *automationSourceTagFake) NormalizeAutomationSourceTags(_, _, _ string, addedOn int64, status string) error {
 	f.writes++
+	f.status = append(f.status, status)
 	if f.onWrite != nil {
 		return f.onWrite(addedOn)
 	}
@@ -97,7 +99,8 @@ func TestAutomationSourceTagsReceiptBeforeWrite(t *testing.T) {
 	s.Tick(context.Background())
 	s.Tick(context.Background())
 	row, err := s.repo.Task(task.ID)
-	if err != nil || !row.SourceTagsCleaned || row.SourceQBAddedOn != d.receipt || row.State != "succeeded" || row.LeaseToken != "" ||
+	if err != nil || !row.SourceTagsCleaned || row.SourceTagStatus != downloaderclient.AutomationSourceTagCompleted ||
+		row.SourceQBAddedOn != d.receipt || row.State != "succeeded" || row.LeaseToken != "" ||
 		row.UpdatedAt != task.UpdatedAt ||
 		d.reads != 1 || d.writes != 2 || d.handled != 0 || d.adds != 0 {
 		t.Fatalf("unexpected state after retry: row=%+v reads=%d writes=%d err=%v", row, d.reads, d.writes, err)
@@ -186,7 +189,7 @@ func TestAutomationSourceTagLeaseFence(t *testing.T) {
 	if err = s.repo.SetPluginEnabled(false); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.repo.CompleteAutomationSourceTags(claimed, *clock); !errors.Is(err, repository.ErrAutomationFence) {
+	if err = s.repo.CompleteAutomationSourceTags(claimed, downloaderclient.AutomationSourceTagCompleted, *clock); !errors.Is(err, repository.ErrAutomationFence) {
 		t.Fatalf("disabled plugin recorded completion: %v", err)
 	}
 	if err = s.repo.SetPluginEnabled(true); err != nil {
@@ -195,4 +198,89 @@ func TestAutomationSourceTagLeaseFence(t *testing.T) {
 	if err = s.repo.CheckAutomationSourceTags(claimed, clock.Add(6*time.Minute)); !errors.Is(err, repository.ErrAutomationFence) {
 		t.Fatalf("expired lease authorized: %v", err)
 	}
+}
+
+func TestAutomationSourceTagProgressWithFrozenTargets(t *testing.T) {
+	s, db, owner, d := duplicateSourceFixture(t, true, true, false)
+	now := s.now()
+	s.now = func() time.Time { return now }
+	fake := &automationSourceTagFake{duplicateSourceDownloader: d}
+	s.downloaderHook = func(string) (automationDownloader, error) { return fake, nil }
+	// 模拟旧版清理过内部标签并记录 qB 归属的源种。
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", owner.ID).UpdateColumns(map[string]any{
+		"state": "downloading", "queue_id": nil, "source_qb_added_on": int64(123456), "source_tags_cleaned": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	expectLabel := func(want string, wantWrites int) {
+		t.Helper()
+		s.processAutomationSourceTags(context.Background())
+		s.processAutomationSourceTags(context.Background())
+		row, err := s.repo.Task(owner.ID)
+		if err != nil || row.SourceTagStatus != want || len(fake.status) != wantWrites ||
+			fake.status[wantWrites-1] != want || row.SourceQBAddedOn != 123456 ||
+			fake.reads != 0 || fake.handled != 0 || fake.adds != 0 {
+			t.Fatalf("source label = %q calls = %v err = %v", row.SourceTagStatus, fake.status, err)
+		}
+		now = now.Add(6 * time.Minute)
+	}
+
+	expectLabel(downloaderclient.AutomationSourceTagUnstarted, 1)
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", owner.ID).
+		UpdateColumns(map[string]any{"state": "succeeded", "publish_attempted": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 冻结的第二站还没生成任务，第一站成功不算完成。
+	expectLabel(downloaderclient.AutomationSourceTagInProgress, 2)
+	child := owner
+	child.ID, child.SourceTaskID, child.Target, child.State = "source-other", owner.ID, "other", "seeding"
+	child.QueueID = nil
+	if err := db.Create(&child).Error; err != nil {
+		t.Fatal(err)
+	}
+	expectLabel(downloaderclient.AutomationSourceTagInProgress, 2)
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", child.ID).
+		UpdateColumn("state", repository.AutomationStateAlreadyExists).Error; err != nil {
+		t.Fatal(err)
+	}
+	expectLabel(downloaderclient.AutomationSourceTagInProgress, 2)
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", child.ID).
+		UpdateColumn("state", "succeeded").Error; err != nil {
+		t.Fatal(err)
+	}
+	expectLabel(downloaderclient.AutomationSourceTagCompleted, 3)
+	expectLabel(downloaderclient.AutomationSourceTagCompleted, 3)
+}
+
+func TestAutomationSourceTagLegacyRunScope(t *testing.T) {
+	s, db, owner, _ := duplicateSourceFixture(t, true, false, false)
+	var snapshot automationSnapshot
+	if err := json.Unmarshal([]byte(owner.Snapshot), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.PublishTargets = nil
+	if err := db.Model(&repository.AutomationTask{}).Where("id = ?", owner.ID).
+		UpdateColumn("state", "succeeded").Error; err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want string) {
+		t.Helper()
+		got, err := automationSourceStatus(s.repo, owner, snapshot)
+		if err != nil || got != want {
+			t.Fatalf("legacy source status: %q, want %q, error %v", got, want, err)
+		}
+	}
+	expect(downloaderclient.AutomationSourceTagInProgress)
+	child := owner
+	child.ID, child.SourceTaskID, child.Target, child.State = "source-other", owner.ID, "other", "succeeded"
+	child.QueueID = nil
+	if err := db.Create(&child).Error; err != nil {
+		t.Fatal(err)
+	}
+	expect(downloaderclient.AutomationSourceTagCompleted)
+	if err := db.Where("id = ?", owner.RunID).Delete(&repository.AutomationRun{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	expect(downloaderclient.AutomationSourceTagInProgress)
 }

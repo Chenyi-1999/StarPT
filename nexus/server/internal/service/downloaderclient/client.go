@@ -1489,7 +1489,7 @@ func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHa
 		return ErrAutomationSourceExists
 	}
 	taskID, _ := strings.CutSuffix(filepath.Base(fileName), ".torrent")
-	return automationAdd(c, data, fileName, savePath, expectedHash, AddTorrentOptions{Tags: []string{automationSourceDisplayTag, automationSourceOwnershipTag(taskID)}})
+	return automationAdd(c, data, fileName, savePath, expectedHash, AddTorrentOptions{Tags: []string{AutomationSourceTagUnstarted, automationSourceOwnershipTag(taskID)}})
 }
 
 // ErrAutomationSourceExists 表示准备提交前发现源种已存在，未向下载器提交添加请求。
