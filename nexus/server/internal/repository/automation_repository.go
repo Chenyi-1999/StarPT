@@ -216,23 +216,47 @@ func (r *AutomationRepository) HasDownloadHistory(source, sourceID, hash, except
 
 // CompleteSourceDownload 保存同一个经 qB 完整校验的源，并在同一租约事务中创建其他目标任务。
 func (r *AutomationRepository) CompleteSourceDownload(task AutomationTask, state, message string, targets []AutomationTask, now time.Time) error {
+	return r.completeSourceDownload(task, state, message, targets, 0, now)
+}
+
+// completeSourceDownload 共用正常完成和添加回读的原子源种交接。
+func (r *AutomationRepository) completeSourceDownload(task AutomationTask, state, message string, targets []AutomationTask, addedOn int64, now time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockAutomationPlugin(tx); err != nil {
 			return err
 		}
 		var owner AutomationTask
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		match := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND state = ? AND lease_token = ? AND lease_until > ? AND download_attempted = ? AND COALESCE(source_task_id, '') = ''",
-				task.ID, "downloading", task.LeaseToken, now.UnixMilli(), true).Take(&owner).Error
+				task.ID, "downloading", task.LeaseToken, now.UnixMilli(), true)
+		if addedOn > 0 {
+			if err := lockSourceReadbackContinuation(tx, task); err != nil {
+				return err
+			}
+			match = leasedSourceAddReadback(tx, task, now).Clauses(clause.Locking{Strength: "UPDATE"})
+		}
+		err := match.Take(&owner).Error
 		if err != nil {
 			return err
 		}
 		if owner.TorrentPath == "" {
 			return ErrAutomationFence
 		}
+		updates := map[string]any{"state": state, "source_complete": true, "message": message, "updated_at": now.UnixMilli()}
+		if addedOn > 0 {
+			seen, err := (&AutomationRepository{db: tx}).HasDownloadHistory(owner.Source, owner.SourceID, owner.InfoHash, owner.ID)
+			if err != nil {
+				return err
+			}
+			if seen {
+				return ErrAutomationDuplicate
+			}
+			updates["source_qb_added_on"] = addedOn
+			updates["download_progress"] = 1.0
+		}
 		res := tx.Model(&AutomationTask{}).
 			Where("id = ? AND state = ? AND lease_token = ?", owner.ID, owner.State, owner.LeaseToken).
-			Updates(map[string]any{"state": state, "source_complete": true, "message": message, "updated_at": now.UnixMilli()})
+			Updates(updates)
 		if res.Error != nil {
 			return res.Error
 		}

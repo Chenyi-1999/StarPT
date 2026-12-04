@@ -210,7 +210,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			if queryErr == nil && confirmed.Found && sameAutomationSavePath(confirmed.SavePath, task.SavePath) {
 				return
 			}
-			s.failTask(task, "源种子添加结果未知，按哈希核对未确认，禁止盲目重加", true)
+			s.failTask(task, repository.AutomationSourceAddReviewMessage, true)
 			return
 		}
 	}
@@ -246,10 +246,10 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if task.BatchCheck {
-			_ = s.completeAutomationDownload(task, snapshot, repository.AutomationStateWaitingBatch, "文件已完整，等待本批下载结束后准备发布资料")
+			_ = s.completeAutomationDownload(task, snapshot, repository.AutomationStateWaitingBatch, "文件已完整，等待本批下载结束后准备发布资料", 0)
 			return
 		}
-		if err = s.completeAutomationDownload(task, snapshot, "preparing", "完整文件完成，交给原生资料处理"); err != nil {
+		if err = s.completeAutomationDownload(task, snapshot, "preparing", "完整文件完成，交给原生资料处理", 0); err != nil {
 			return
 		}
 		task.State = "preparing"
@@ -341,8 +341,8 @@ func (s *AutomationService) inspectAutomationDownload(ctx context.Context, task 
 }
 
 // completeAutomationDownload 持久化完整源载荷并为其他已通过预检查的站点创建独立发布任务。
-func (s *AutomationService) completeAutomationDownload(task repository.AutomationTask, snapshot automationSnapshot, state, message string) error {
-	if len(snapshot.OtherTargets) == 0 {
+func (s *AutomationService) completeAutomationDownload(task repository.AutomationTask, snapshot automationSnapshot, state, message string, addedOn int64) error {
+	if len(snapshot.OtherTargets) == 0 && addedOn == 0 {
 		return s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": state, "message": message}, s.now())
 	}
 	targets := make([]repository.AutomationTask, 0, len(snapshot.OtherTargets))
@@ -357,6 +357,9 @@ func (s *AutomationService) completeAutomationDownload(task repository.Automatio
 			next.Message = "目标站预检未确认，已保留共享源文件。请重新核对该站。"
 		}
 		targets = append(targets, next)
+	}
+	if addedOn > 0 {
+		return s.repo.CompleteSourceAddReadback(task, state, message, targets, addedOn, s.now())
 	}
 	return s.repo.CompleteSourceDownload(task, state, message, targets, s.now())
 }

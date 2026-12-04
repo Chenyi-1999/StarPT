@@ -46,6 +46,33 @@ func (d Downloader) ReadAutomationSourceReceipt(hash, taskID, savePath string) (
 	return row.AddedOn, nil
 }
 
+// ReadAutomationSourceCompletion 只读确认完整源种实例及添加时间。
+// 已保存添加时间时以该回执为准，否则需要当前种子仍有此任务的专用标签。
+func (d Downloader) ReadAutomationSourceCompletion(hash, taskID, savePath string, expectedAddedOn int64) (int64, error) {
+	hash = strings.ToLower(hash)
+	marker, origin := automationSourceOwnershipTag(taskID), automationDuplicatePath(savePath)
+	if origin == "" || expectedAddedOn < 0 || !automationSourceHash.MatchString(hash) || (expectedAddedOn == 0 && marker == "") {
+		return 0, errAutomationSourceIdentity
+	}
+	c, err := d.automationQB()
+	if err != nil {
+		return 0, err
+	}
+	defer c.client.CloseIdleConnections()
+	rows, err := automationDuplicateRows(c, hash)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	row := rows[0]
+	if row.AddedOn <= 0 || !row.matchesSourceOwnership(marker, expectedAddedOn) || automationDuplicatePath(row.SavePath) != origin {
+		return 0, errAutomationSourceIdentity
+	}
+	if !row.readyForCleanup() {
+		return 0, nil
+	}
+	return row.AddedOn, nil
+}
+
 // NormalizeAutomationSourceTags 统一已登记源种的显示标签，清理它的临时标记。
 // 保留其他种子和标签，只有确认标记已无引用才删除全局标签。每次写入由调用方重新授权。
 // 添加时间为零时只检查和清理无引用的全局标签。

@@ -689,6 +689,7 @@ func (s *AutomationService) tick(ctx context.Context) bool {
 		if v.Enabled {
 			s.processDuplicateSourceCleanups(ctx)
 		}
+		s.processSourceAddReadbacks(ctx)
 		if s.processAutomationBatches(ctx, v) {
 			return true
 		}
