@@ -104,6 +104,8 @@ type AutomationTask struct {
 	Explicit                  bool     `json:"explicit"`
 	TargetTorrentPath         string   `json:"-"`
 	TargetHash                string   `json:"target_hash"`
+	TargetRecheckAttempted    bool     `json:"-"`
+	TargetResumeAttempted     bool     `json:"-"`
 	ResultURL                 string   `json:"result_url"`
 	ResultJSON                string   `json:"-" gorm:"type:text"`
 	LeaseToken                string   `json:"-"`
@@ -443,7 +445,7 @@ func (r *AutomationRepository) Claim(id, token string, now time.Time) (Automatio
 		Where("id = ? AND state IN ? AND lease_until <= ?", id, automationRunnableStates, now.UnixMilli()).
 		Where("(state IN ? OR EXISTS (?))", automationReconciliationStates, automationPluginEnabledQuery(r.db)).
 		Where("(state <> ? OR media_retry_at IS NULL OR media_retry_at <= ?)", AutomationStateWaitingMedia, now.UnixMilli()).
-		Updates(map[string]any{"lease_token": token, "lease_until": now.Add(15 * time.Minute).UnixMilli()})
+		UpdateColumns(map[string]any{"lease_token": token, "lease_until": now.Add(15 * time.Minute).UnixMilli()})
 	if result.Error != nil {
 		return AutomationTask{}, result.Error
 	}
@@ -488,7 +490,7 @@ func (r *AutomationRepository) RestoreUnsentAutomationDownload(task AutomationTa
 
 // Release 仅释放自己持有的租约，允许下次轮询继续检查下载进度。
 func (r *AutomationRepository) Release(id, token string) error {
-	return r.db.Model(&AutomationTask{}).Where("id = ? AND lease_token = ?", id, token).Updates(map[string]any{"lease_token": "", "lease_until": 0}).Error
+	return r.db.Model(&AutomationTask{}).Where("id = ? AND lease_token = ?", id, token).UpdateColumns(map[string]any{"lease_token": "", "lease_until": 0}).Error
 }
 
 // SkipExistingBeforeDownload 结束尚未使用的下载预留，额度和任务状态一起更新。
@@ -1015,7 +1017,7 @@ func (r *AutomationRepository) WorkTasks() ([]AutomationTask, error) {
 
 // TouchPoll 为每条被轮询的记录推进公平游标；禁用、领取失败、网络等待均不会饿死后续任务。
 func (r *AutomationRepository) TouchPoll(id string, now time.Time) error {
-	return r.db.Model(&AutomationTask{}).Where("id = ?", id).Update("last_polled_at", now.UnixMilli()).Error
+	return r.db.Model(&AutomationTask{}).Where("id = ?", id).UpdateColumn("last_polled_at", now.UnixMilli()).Error
 }
 
 // CheckPublishEvidence 拒绝对已有上传或不确定证据的同源载荷再次发布；当前受信自动队列可排除自身。

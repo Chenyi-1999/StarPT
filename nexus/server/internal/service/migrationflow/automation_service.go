@@ -684,6 +684,7 @@ func (s *AutomationService) tick(ctx context.Context) bool {
 		s.advanceTask(ctx, claimed)
 		_ = s.repo.Release(task.ID, token)
 	}
+	s.processTargetSeedingReadbacks(ctx)
 	if enabled {
 		if v.Enabled {
 			s.processDuplicateSourceCleanups(ctx)

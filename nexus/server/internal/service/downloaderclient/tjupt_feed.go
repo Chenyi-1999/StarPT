@@ -212,7 +212,7 @@ func (d Downloader) AddTjuptFeedTorrent(ctx context.Context, data []byte, filena
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrTjuptFeedUnconfirmed, err)
 	}
-	if !tjuptFeedAddAcknowledged(reply, hash) {
+	if !qbAddAcknowledged(reply, hash) {
 		return nil, fmt.Errorf("%w: 没有收到对应哈希的添加回执", ErrTjuptFeedUnconfirmed)
 	}
 	return client.confirmTjuptFeedTorrent(ctx, hash, category, tags, 0, paused, uploadLimitBytes)
@@ -333,22 +333,6 @@ func (client *qbClient) tjuptFeedTorrent(ctx context.Context, hash string) (*Tag
 		return nil, nil
 	}
 	return &rows[0], nil
-}
-
-// tjuptFeedAddAcknowledged 校验新版 JSON 添加回执，兼容旧版固定文本回执。
-func tjuptFeedAddAcknowledged(body []byte, hash string) bool {
-	if strings.TrimSpace(string(body)) == "Ok." {
-		return true
-	}
-	var result struct {
-		SuccessCount    int      `json:"success_count"`
-		FailureCount    *int     `json:"failure_count"`
-		PendingCount    *int     `json:"pending_count"`
-		AddedTorrentIDs []string `json:"added_torrent_ids"`
-	}
-	return json.Unmarshal(body, &result) == nil && result.SuccessCount == 1 && result.FailureCount != nil &&
-		*result.FailureCount == 0 && result.PendingCount != nil && *result.PendingCount == 0 &&
-		len(result.AddedTorrentIDs) == 1 && strings.EqualFold(result.AddedTorrentIDs[0], hash)
 }
 
 func (torrent TaggedQBTorrent) matchesTjuptFeedScope(category string, tags []string, addedOn int64) bool {

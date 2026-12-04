@@ -651,7 +651,7 @@ func (c *qbClient) postForm(ctx context.Context, endpoint string, values url.Val
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return nil, fmt.Errorf("qB 请求失败: HTTP %d", resp.StatusCode)
 	}
 	return body, nil
@@ -1060,6 +1060,7 @@ type AutomationTorrentStatus struct {
 	Progress                    float64
 	ProgressKnown               bool
 	AmountLeft, Downloaded      int64
+	DownloadedKnown             bool
 }
 
 // AutomationTracker 表示qB返回的单个Tracker状态。
@@ -1333,7 +1334,12 @@ func (d Downloader) TorrentStatus(hash string) (AutomationTorrentStatus, error) 
 	return automationStatus(c, hash)
 }
 func automationStatus(c *qbClient, hash string) (AutomationTorrentStatus, error) {
-	body, err := c.Get("torrents/info", url.Values{"hashes": {hash}})
+	return automationStatusContext(c.requestContext(), c, hash)
+}
+
+// automationStatusContext 在指定时限内只读获取精确哈希对应的 qB 状态。
+func automationStatusContext(ctx context.Context, c *qbClient, hash string) (AutomationTorrentStatus, error) {
+	body, err := c.get(ctx, "torrents/info", url.Values{"hashes": {hash}})
 	if err != nil {
 		return AutomationTorrentStatus{}, errors.New("读取下载状态失败")
 	}
@@ -1349,12 +1355,14 @@ func automationStatus(c *qbClient, hash string) (AutomationTorrentStatus, error)
 		return AutomationTorrentStatus{}, errors.New("下载状态响应的哈希与查询不一致")
 	}
 	progress, progressKnown := row["progress"].(float64)
+	downloaded, downloadedKnown := row["downloaded"].(float64)
 	return AutomationTorrentStatus{
 		Found: true, Hash: hash, State: toString(row["state"], ""),
 		SavePath: toString(row["save_path"], ""), Name: toString(row["name"], ""),
 		ContentPath: toString(row["content_path"], ""), Progress: progress,
 		ProgressKnown: progressKnown && progress >= 0 && progress <= 1,
 		AmountLeft:    automationAmountLeft(row), Downloaded: toInt64Any(row["downloaded"]),
+		DownloadedKnown: downloadedKnown && downloaded >= 0,
 	}, nil
 }
 
@@ -1424,7 +1432,24 @@ func qbTorrentMultipart(data []byte, name string, fields map[string]string) (*by
 	return body, writer.FormDataContentType(), nil
 }
 
-func automationAdd(c *qbClient, data []byte, name, path string, options AddTorrentOptions) error {
+// qbAddAcknowledged 校验新版 JSON 添加回执，兼容旧版固定文本回执。
+func qbAddAcknowledged(body []byte, hash string) bool {
+	if strings.TrimSpace(string(body)) == "Ok." {
+		return true
+	}
+	var result struct {
+		SuccessCount    int      `json:"success_count"`
+		FailureCount    *int     `json:"failure_count"`
+		PendingCount    *int     `json:"pending_count"`
+		AddedTorrentIDs []string `json:"added_torrent_ids"`
+	}
+	return json.Unmarshal(body, &result) == nil && result.SuccessCount == 1 && result.FailureCount != nil &&
+		*result.FailureCount == 0 && result.PendingCount != nil && *result.PendingCount == 0 &&
+		len(result.AddedTorrentIDs) == 1 && strings.EqualFold(result.AddedTorrentIDs[0], hash)
+}
+
+// automationAdd 添加已验证的种子，并兼容 qB 新旧版本的回执。
+func automationAdd(c *qbClient, data []byte, name, path, expectedHash string, options AddTorrentOptions) error {
 	fields := map[string]string{"savepath": path, "paused": strconv.FormatBool(options.Paused), "stopped": strconv.FormatBool(options.Paused), "skip_checking": "false", "autoTMM": "false"}
 	if tags := compactStrings(options.Tags); len(tags) > 0 {
 		fields["tags"] = strings.Join(tags, ",")
@@ -1440,7 +1465,7 @@ func automationAdd(c *qbClient, data []byte, name, path string, options AddTorre
 	if err != nil {
 		return errors.New("qB加种结果未知，必须按hash核实，不会盲目重发")
 	}
-	if strings.TrimSpace(string(response)) != "Ok." && strings.TrimSpace(string(response)) != "" {
+	if strings.TrimSpace(string(response)) != "" && !qbAddAcknowledged(response, expectedHash) {
 		return errors.New("qB未确认接受种子")
 	}
 	return nil
@@ -1464,7 +1489,7 @@ func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHa
 		return ErrAutomationSourceExists
 	}
 	taskID, _ := strings.CutSuffix(filepath.Base(fileName), ".torrent")
-	return automationAdd(c, data, fileName, savePath, AddTorrentOptions{Tags: []string{automationSourceDisplayTag, automationSourceOwnershipTag(taskID)}})
+	return automationAdd(c, data, fileName, savePath, expectedHash, AddTorrentOptions{Tags: []string{automationSourceDisplayTag, automationSourceOwnershipTag(taskID)}})
 }
 
 // ErrAutomationSourceExists 表示准备提交前发现源种已存在，未向下载器提交添加请求。
@@ -1487,6 +1512,32 @@ func (d Downloader) Trackers(hash string) ([]AutomationTracker, error) {
 	return result, nil
 }
 
+// recheckNewAutomationTarget 等待新任务按哈希可见，再提交一次文件校验。
+func recheckNewAutomationTarget(c *qbClient, hash, savePath string) error {
+	ctx, cancel := context.WithTimeout(c.requestContext(), 4*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, err := automationStatusContext(ctx, c, hash)
+		if err != nil {
+			return err
+		}
+		if status.Found {
+			if strings.TrimRight(status.SavePath, "/\\") != strings.TrimRight(savePath, "/\\") {
+				return errors.New("目标hash位于其他保存目录，禁止修改现有任务")
+			}
+			_, err = c.PostForm("torrents/recheck", url.Values{"hashes": {hash}})
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("qB 尚未返回新加入的目标种子")
+		case <-ticker.C:
+		}
+	}
+}
+
 // EnsureTargetSeeding 只对已验证目标种子添加Tracker/补种；不执行站点上传。
 // 新种按指定标签和分类暂停加入并完整校验；后续调用等待校验结束再恢复。网络错误保留上层发布证据。
 func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expectedHash string, options AddTorrentOptions) error {
@@ -1506,11 +1557,10 @@ func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expecte
 	}
 	if !status.Found {
 		options.Paused = true
-		if err = automationAdd(c, data, fileName, savePath, options); err != nil {
+		if err = automationAdd(c, data, fileName, savePath, expectedHash, options); err != nil {
 			return err
 		}
-		_, err = c.PostForm("torrents/recheck", url.Values{"hashes": {expectedHash}})
-		return err
+		return recheckNewAutomationTarget(c, expectedHash, savePath)
 	}
 	urls, _ := acquirefetch.TorrentNetworkURLs(data)
 	existing, err := d.Trackers(expectedHash)
@@ -1542,6 +1592,59 @@ func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expecte
 	if err != nil || !complete {
 		return err
 	}
+	return startQBAutomationSeeding(c, expectedHash)
+}
+
+// RecheckAutomationTarget 仅校验已经加入且从未下载的指定目标种子，不重新添加。
+func (d Downloader) RecheckAutomationTarget(hash, savePath string) error {
+	c, status, err := d.existingAutomationTarget(hash, savePath)
+	if err != nil {
+		return err
+	}
+	state := strings.ToLower(status.State)
+	if (state == "stoppeddl" || state == "pauseddl") && status.ProgressKnown && status.Progress == 0 &&
+		status.AmountLeft > 0 && status.DownloadedKnown && status.Downloaded == 0 {
+		_, err = c.PostForm("torrents/recheck", url.Values{"hashes": {hash}})
+	}
+	return err
+}
+
+// ResumeAutomationTarget 仅启动仍在原目录且文件完整的现有目标种子。
+func (d Downloader) ResumeAutomationTarget(hash, savePath string) error {
+	c, status, err := d.existingAutomationTarget(hash, savePath)
+	if err != nil {
+		return err
+	}
+	state := strings.ToLower(status.State)
+	if (state != "stoppedup" && state != "pausedup") || !status.ProgressKnown || status.Progress != 1 || status.AmountLeft != 0 {
+		return nil
+	}
+	complete, err := d.TorrentFilesComplete(hash)
+	if err != nil || !complete {
+		return err
+	}
+	return startQBAutomationSeeding(c, hash)
+}
+
+// existingAutomationTarget 核对精确哈希和保存目录，任何不明结果都不执行写请求。
+func (d Downloader) existingAutomationTarget(hash, savePath string) (*qbClient, AutomationTorrentStatus, error) {
+	c, err := d.automationQB()
+	if err != nil {
+		return nil, AutomationTorrentStatus{}, err
+	}
+	status, err := automationStatus(c, hash)
+	if err != nil {
+		return nil, AutomationTorrentStatus{}, err
+	}
+	if !status.Found || strings.TrimSpace(savePath) == "" ||
+		strings.TrimRight(status.SavePath, "/\\") != strings.TrimRight(savePath, "/\\") {
+		return nil, AutomationTorrentStatus{}, errors.New("未在预期保存目录找到目标种子")
+	}
+	return c, status, nil
+}
+
+// startQBAutomationSeeding 按下载器版本选择对应的启动端点。
+func startQBAutomationSeeding(c *qbClient, hash string) error {
 	version, err := c.Get("app/version", nil)
 	if err != nil {
 		return err
@@ -1550,7 +1653,7 @@ func (d Downloader) EnsureTargetSeeding(data []byte, fileName, savePath, expecte
 	if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(string(version)), "v"), "4.") {
 		endpoint = "torrents/resume"
 	}
-	_, err = c.PostForm(endpoint, url.Values{"hashes": {expectedHash}})
+	_, err = c.PostForm(endpoint, url.Values{"hashes": {hash}})
 	return err
 }
 

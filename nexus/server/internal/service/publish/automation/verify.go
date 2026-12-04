@@ -28,26 +28,54 @@ type SeedingClient interface {
 	Trackers(string) ([]downloaderclient.AutomationTracker, error)
 }
 
+// SeedingCheck 表示从下载器读取到的目标做种证据。
+type SeedingCheck int
+
+const (
+	SeedingUnknown SeedingCheck = iota
+	SeedingMissing
+	SeedingChecking
+	SeedingIncomplete
+	SeedingInactive
+	SeedingTrackerPending
+	SeedingVerified
+)
+
 // VerifySeeding 只有完整文件、正常做种状态及目标 tracker 明确在线时才完成任务。
 func VerifySeeding(d SeedingClient, hash string, announceHosts []string) (bool, error) {
+	status, err := CheckSeeding(d, hash, announceHosts)
+	return status == SeedingVerified, err
+}
+
+// CheckSeeding 只读查询目标任务、文件和 Tracker，返回未能确认做种的阶段。
+func CheckSeeding(d SeedingClient, hash string, announceHosts []string) (SeedingCheck, error) {
 	status, err := d.TorrentStatus(hash)
 	if err != nil {
-		return false, err
+		return SeedingUnknown, err
 	}
-	if !status.Found || status.Progress < 1 || status.AmountLeft != 0 {
-		return false, nil
+	if !status.Found {
+		return SeedingMissing, nil
 	}
 	state := strings.ToLower(status.State)
+	if strings.HasPrefix(state, "checking") {
+		return SeedingChecking, nil
+	}
+	if status.Progress < 1 || status.AmountLeft != 0 {
+		return SeedingIncomplete, nil
+	}
 	if state != "uploading" && state != "stalledup" && state != "forcedup" {
-		return false, nil
+		return SeedingInactive, nil
 	}
 	complete, err := d.TorrentFilesComplete(hash)
-	if err != nil || !complete {
-		return false, err
+	if err != nil {
+		return SeedingUnknown, err
+	}
+	if !complete {
+		return SeedingIncomplete, nil
 	}
 	trackers, err := d.Trackers(hash)
 	if err != nil {
-		return false, err
+		return SeedingUnknown, err
 	}
 	for _, tracker := range trackers {
 		u, parseErr := url.Parse(tracker.URL)
@@ -56,9 +84,9 @@ func VerifySeeding(d SeedingClient, hash string, announceHosts []string) (bool, 
 		}
 		for _, host := range announceHosts {
 			if strings.EqualFold(u.Hostname(), host) {
-				return true, nil
+				return SeedingVerified, nil
 			}
 		}
 	}
-	return false, nil
+	return SeedingTrackerPending, nil
 }

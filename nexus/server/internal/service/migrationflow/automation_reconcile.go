@@ -81,35 +81,34 @@ func (s *AutomationService) reconcileTask(ctx context.Context, task repository.A
 		if err = os.WriteFile(targetPath, data, 0o600); err != nil {
 			return
 		}
-		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"target_torrent_path": targetPath, "state": "seeding", "target_hash": meta.InfoHash, "result_url": normalized, "message": "已验证目标载荷，等待完整做种确认"}, s.now()); err != nil {
+		now := s.now()
+		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"target_torrent_path": targetPath, "state": "seeding", "target_hash": meta.InfoHash, "result_url": normalized, "message": "已验证目标载荷，等待完整做种确认"}, now); err != nil {
 			return
 		}
 		task.State = "seeding"
 		task.TargetHash = meta.InfoHash
 		task.TargetTorrentPath = targetPath
 		task.ResultURL = normalized
-
+		task.UpdatedAt = now.UnixMilli()
 	}
+	savePath := automationTargetSavePath(task, snapshot)
+	if s.targetSeedingStalled(d, task, savePath) {
+		s.failTask(task, repository.AutomationTargetSeedingReviewMessage, true)
+		return
+	}
+	var repairUnconfirmed bool
 	if err := s.authorizedTask(task, snapshot); err == nil {
 		data, err := os.ReadFile(task.TargetTorrentPath)
 		if err != nil {
 			s.failTask(task, "目标种子元数据不可用，请重新登记核对", true)
 			return
 		}
-		savePath := task.SavePath
-		// 同一哈希复用源种任务，保留它的文件位置。
-		if targetPath := strings.TrimSpace(snapshot.Settings.TargetSavePath); targetPath != "" && !strings.EqualFold(task.InfoHash, task.TargetHash) {
-			savePath = targetPath
-		}
 		options := downloaderclient.AddTorrentOptions{
 			Tags:     strings.Split(snapshot.Settings.TargetTags, ","),
 			Category: snapshot.Settings.TargetCategory,
 		}
-		if err = d.EnsureTargetSeeding(data, task.ID+"-target.torrent", savePath, task.TargetHash, options); err != nil &&
-			!gateRefusedRepair && !errors.Is(err, repository.ErrAutomationPluginDisabled) {
-			s.failTask(task, "目标补种结果未确认，请核对下载器后再登记核对", true)
-			return
-		}
+		err = d.EnsureTargetSeeding(data, task.ID+"-target.torrent", savePath, task.TargetHash, options)
+		repairUnconfirmed = err != nil && !gateRefusedRepair && !errors.Is(err, repository.ErrAutomationPluginDisabled)
 	} else if !errors.Is(err, repository.ErrAutomationPluginDisabled) {
 		return
 	}
@@ -118,7 +117,21 @@ func (s *AutomationService) reconcileTask(ctx context.Context, task repository.A
 	}
 	verified, err := publishautomation.VerifySeeding(d, task.TargetHash, snapshot.Target.AnnounceHosts)
 	if err != nil || !verified {
+		if repairUnconfirmed {
+			s.failTask(task, repository.AutomationTargetSeedingReviewMessage, true)
+		}
 		return
 	}
-	_ = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "succeeded", "message": "目标完整载荷与 tracker 做种已确认", "result_json": `{"same_payload":true,"target_tracker_verified":true}`}, s.now())
+	_ = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{
+		"state": "succeeded", "message": "目标完整载荷与 tracker 做种已确认",
+		"result_json": targetReadbackEvidence(task.ResultJSON),
+	}, s.now())
+}
+
+// automationTargetSavePath 同一哈希复用源种任务，保留其文件位置。
+func automationTargetSavePath(task repository.AutomationTask, snapshot automationSnapshot) string {
+	if targetPath := strings.TrimSpace(snapshot.Settings.TargetSavePath); targetPath != "" && !strings.EqualFold(task.InfoHash, task.TargetHash) {
+		return targetPath
+	}
+	return task.SavePath
 }

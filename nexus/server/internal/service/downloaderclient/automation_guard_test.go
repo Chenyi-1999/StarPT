@@ -95,18 +95,25 @@ func TestAutomationTargetAddOptions(t *testing.T) {
 	for _, tc := range []struct {
 		name, savePath, tags, category string
 		options                        AddTorrentOptions
+		structured, wrongHash          bool
 	}{
 		{name: "blank", savePath: "/nas/source", options: AddTorrentOptions{Tags: []string{"", " "}, Category: " "}},
-		{name: "configured", savePath: "/nas/seed", tags: "自动转种,目标站", category: "转种", options: AddTorrentOptions{Tags: []string{" 自动转种 ", "", "目标站", "自动转种"}, Category: " 转种 "}},
+		{name: "configured", structured: true, savePath: "/nas/seed", tags: "自动转种,目标站", category: "转种", options: AddTorrentOptions{Tags: []string{" 自动转种 ", "", "目标站", "自动转种"}, Category: " 转种 "}},
+		{name: "wrong receipt hash", savePath: "/nas/seed", structured: true, wrongHash: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var added, checked atomic.Bool
+			var afterAddReads atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/v2/app/version":
 					fmt.Fprint(w, "v5.2.1")
 				case "/api/v2/torrents/info":
-					fmt.Fprint(w, "[]")
+					if !added.Load() || afterAddReads.Add(1) == 1 {
+						fmt.Fprint(w, "[]")
+						return
+					}
+					fmt.Fprintf(w, `[{"hash":%q,"save_path":%q}]`, meta.InfoHash, tc.savePath)
 				case "/api/v2/torrents/add":
 					if added.Swap(true) {
 						t.Error("target torrent added twice")
@@ -122,11 +129,20 @@ func TestAutomationTargetAddOptions(t *testing.T) {
 							t.Errorf("%s = %v, want %q or omitted if blank", key, values, want)
 						}
 					}
-					fmt.Fprint(w, "Ok.")
-				case "/api/v2/torrents/recheck":
-					if !added.Load() || checked.Swap(true) || r.FormValue("hashes") != meta.InfoHash {
-						t.Error("expected a single recheck of the added target hash")
+					if !tc.structured {
+						fmt.Fprint(w, "Ok.")
+						return
 					}
+					receiptHash := meta.InfoHash
+					if tc.wrongHash {
+						receiptHash = "ffffffffffffffffffffffffffffffffffffffff"
+					}
+					fmt.Fprintf(w, `{"success_count":1,"failure_count":0,"pending_count":0,"added_torrent_ids":[%q]}`, receiptHash)
+				case "/api/v2/torrents/recheck":
+					if !added.Load() || afterAddReads.Load() < 2 || checked.Swap(true) || r.FormValue("hashes") != meta.InfoHash {
+						t.Error("expected a single recheck of the added target hash after it becomes visible")
+					}
+					w.WriteHeader(http.StatusNoContent)
 				default:
 					t.Errorf("unexpected qB endpoint %s", r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
@@ -134,11 +150,81 @@ func TestAutomationTargetAddOptions(t *testing.T) {
 			}))
 			defer server.Close()
 			downloader := Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}
-			if err := downloader.EnsureTargetSeeding(data, "fixture.torrent", tc.savePath, meta.InfoHash, tc.options); err != nil {
+			err := downloader.EnsureTargetSeeding(data, "fixture.torrent", tc.savePath, meta.InfoHash, tc.options)
+			if tc.wrongHash {
+				if err == nil || checked.Load() || afterAddReads.Load() != 0 {
+					t.Fatalf("wrong hash receipt should fail without rechecking, error=%v", err)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			if !added.Load() || !checked.Load() {
 				t.Fatal("target add and recheck requests were not both sent")
+			}
+		})
+	}
+}
+
+// TestAutomationTargetRecoveryOnlyMutatesExistingExactTorrent 验证补种恢复只对匹配任务校验或启动。
+func TestAutomationTargetRecoveryOnlyMutatesExistingExactTorrent(t *testing.T) {
+	const hash = "301a0dfcdfc10d4b9a5d456bb27d396a2ee8e84f"
+	for _, tc := range []struct {
+		name, status, path, files, writeEndpoint string
+		resume, revoked                          bool
+		wantError                                bool
+	}{
+		{name: "校验新加入的暂停任务", status: "stoppedDL", path: "/nas/seed", writeEndpoint: "/api/v2/torrents/recheck"},
+		{name: "目录不匹配", status: "stoppedDL", path: "/nas/other", wantError: true},
+		{name: "目标任务消失", wantError: true},
+		{name: "已完整的暂停任务可启动", status: "stoppedUP", path: "/nas/seed", files: `[{"progress":1,"priority":1}]`,
+			resume: true, writeEndpoint: "/api/v2/torrents/start"},
+		{name: "文件尚未完整不得启动", status: "stoppedUP", path: "/nas/seed", files: `[{"progress":0.5,"priority":1}]`, resume: true},
+		{name: "未校验不得启动", status: "stoppedDL", path: "/nas/seed", resume: true},
+		{name: "许可撤回时跳过写操作", status: "stoppedDL", path: "/nas/seed", revoked: true, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/app/version":
+					fmt.Fprint(w, "v5.3.1")
+				case "/api/v2/torrents/info":
+					if tc.status == "" {
+						fmt.Fprint(w, "[]")
+						return
+					}
+					progress, left := 0, 1
+					if tc.status == "stoppedUP" {
+						progress, left = 1, 0
+					}
+					fmt.Fprintf(w, `[{"hash":%q,"save_path":%q,"state":%q,"progress":%d,"amount_left":%d,"downloaded":0}]`,
+						hash, tc.path, tc.status, progress, left)
+				case "/api/v2/torrents/files":
+					fmt.Fprint(w, tc.files)
+				default:
+					writes.Add(1)
+					if r.URL.Path != tc.writeEndpoint || r.Method != http.MethodPost || r.FormValue("hashes") != hash {
+						t.Errorf("unexpected qB mutation: %s %s", r.Method, r.URL.Path)
+					}
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			defer server.Close()
+			d := (Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}).WithEffectGuard(func() error {
+				if tc.revoked {
+					return errors.New("disabled")
+				}
+				return nil
+			})
+			action := d.RecheckAutomationTarget
+			if tc.resume {
+				action = d.ResumeAutomationTarget
+			}
+			err := action(hash, "/nas/seed")
+			if (err != nil) != tc.wantError || (writes.Load() == 1) != (tc.writeEndpoint != "") || writes.Load() > 1 {
+				t.Fatalf("err=%v writes=%d", err, writes.Load())
 			}
 		})
 	}
