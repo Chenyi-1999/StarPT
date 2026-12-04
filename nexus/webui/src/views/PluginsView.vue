@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ArrowRight, Box, Grid, Refresh } from '@element-plus/icons-vue'
+import { ArrowRight, ArrowUp, Box, Grid, Refresh } from '@element-plus/icons-vue'
 import DownloaderInventoryPanel from '../components/plugins/DownloaderInventoryPanel.vue'
 import TjuptRssPanel from '../components/plugins/TjuptRssPanel.vue'
 import WasmPluginPanel from '../components/plugins/WasmPluginPanel.vue'
@@ -21,6 +21,9 @@ const automationError = ref('')
 const tjuptPackageError = ref('')
 const error = ref('')
 const notice = ref('')
+const workspace = ref<HTMLElement | null>(null)
+const heading = ref<HTMLElement | null>(null)
+const canScrollToTop = ref(false)
 const current = computed(
   () =>
     catalog.value.items.find((plugin) => plugin.id === route.query.plugin) ??
@@ -29,6 +32,18 @@ const current = computed(
 const busy = computed(
   () => Boolean(loading.value) || panelBusy.value || automationBusy.value || tjuptPackageBusy.value,
 )
+
+function updateScrollPosition() {
+  canScrollToTop.value = (workspace.value?.scrollTop ?? 0) > 360
+}
+
+function scrollToTop() {
+  heading.value?.focus({ preventScroll: true })
+  workspace.value?.scrollTo({
+    top: 0,
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+  })
+}
 
 function selectPlugin(id: string) {
   void router.push({ name: 'plugins', query: { ...route.query, plugin: id } })
@@ -107,14 +122,16 @@ onMounted(() => {
 
 <template>
   <section
+    ref="workspace"
     class="star-plugins"
     :class="{ 'star-plugins--automation': current?.id === 'automation' }"
     aria-labelledby="plugins-heading"
     :aria-busy="Boolean(loading)"
+    @scroll.passive="updateScrollPosition"
   >
     <header class="plugin-heading">
       <div>
-        <h1 id="plugins-heading">插件</h1>
+        <h1 id="plugins-heading" ref="heading" tabindex="-1">插件</h1>
         <p class="plugin-install-hint">
           将插件 ZIP 或 JSON 放到 StarPT 数据目录下的 <code>plugins/</code>（容器内
           <code>/app/data/plugins/</code>），再点击「刷新插件」。
@@ -253,6 +270,16 @@ onMounted(() => {
       <h2>还没有安装插件</h2>
     </div>
     <div v-else-if="loading" class="plugin-empty" role="status">正在读取插件列表…</div>
+    <button
+      v-if="current?.id === 'automation' && canScrollToTop"
+      type="button"
+      class="plugin-back-top"
+      aria-label="回到顶部"
+      title="回到顶部"
+      @click="scrollToTop"
+    >
+      <ArrowUp aria-hidden="true" />
+    </button>
   </section>
 </template>
 
@@ -273,6 +300,40 @@ onMounted(() => {
 
 .star-plugins--automation {
   max-width: 1520px;
+}
+
+.plugin-back-top {
+  position: fixed;
+  z-index: 4;
+  inset-inline-end: max(16px, calc(env(safe-area-inset-right, 0px) + 10px));
+  inset-block-end: max(16px, calc(env(safe-area-inset-bottom, 0px) + 10px));
+  display: grid;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--star-border-strong);
+  border-radius: 9px;
+  background: var(--star-surface);
+  color: var(--star-ink);
+  box-shadow: 0 5px 18px rgb(0 0 0 / 25%);
+  cursor: pointer;
+}
+
+.plugin-back-top:hover {
+  border-color: var(--star-accent);
+  background: var(--star-accent-soft);
+  color: var(--star-accent);
+}
+
+.plugin-back-top:focus-visible {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 2px;
+}
+
+.plugin-back-top svg {
+  width: 18px;
+  height: 18px;
 }
 
 .plugin-heading,

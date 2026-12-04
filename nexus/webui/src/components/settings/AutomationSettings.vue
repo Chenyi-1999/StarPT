@@ -38,575 +38,567 @@
           <strong>{{ batchCountdown(nextBatch) }}</strong>
           <span>下批预计 {{ formatPreviewTime(nextBatch) }}</span>
         </div>
-        <button class="quiet-link" type="button" @click="openSection('records', true)">
-          查看运行记录
-        </button>
+        <button class="quiet-link" type="button" @click="showRunRecords">查看运行记录</button>
       </div>
     </div>
-    <nav class="workflow-shortcuts" aria-label="自动转种操作区">
-      <button type="button" @click="openSection('rules')">
-        <Setting aria-hidden="true" />
-        <span><strong>自动化规则</strong><small>调整来源、筛选与计划</small></span>
-      </button>
-      <button type="button" @click="openSection('candidates')">
-        <Search aria-hidden="true" />
+    <div class="workflow-tabs" role="tablist" aria-label="自动转种操作区">
+      <button
+        v-for="tab in workflowTabs"
+        :id="`automation-${tab.id}-tab`"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-label="tab.label"
+        :aria-selected="activeSection === tab.id"
+        :aria-controls="`automation-${tab.id}-panel`"
+        :tabindex="activeSection === tab.id ? 0 : -1"
+        @click="selectSection(tab.id)"
+        @keydown="onSectionKeydown($event, tab.id)"
+      >
+        <component :is="tab.icon" aria-hidden="true" />
         <span
-          ><strong>候选预览</strong
-          ><small>{{ hasPreview ? `${eligibleCount} 个可选` : '查看符合条件的资源' }}</small></span
+          ><strong>{{ tab.label }}</strong
+          ><small>{{ tab.summary }}</small></span
         >
       </button>
-      <button type="button" @click="openSection('records')">
-        <Tickets aria-hidden="true" />
-        <span
-          ><strong>任务与记录</strong
-          ><small>{{
-            reviewTasks.length ? `${reviewTasks.length} 条待核对` : '查看任务与批次状态'
-          }}</small></span
-        >
-      </button>
-    </nav>
+    </div>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <el-card
-      v-if="reviewTasks.length || reviewError"
-      id="automation-review-panel"
-      tabindex="-1"
+      v-show="activeSection === 'rules'"
+      id="automation-rules-panel"
+      role="tabpanel"
+      aria-labelledby="automation-rules-tab"
       shadow="never"
-      class="panel review-panel"
+      class="panel"
+      :class="{ 'panel--collapsed': !rulesExpanded }"
     >
-      <template #header>
-        <div class="card-head">
-          <div>
-            <strong>待核对任务</strong>
-            <el-tag v-if="reviewTasks.length" class="review-count" type="warning" effect="plain">
-              {{ reviewTasks.length }}
-            </el-tag>
-          </div>
-          <el-button size="small" :loading="reviewLoading" @click="loadReviewTasks">刷新</el-button>
-        </div>
-      </template>
-      <el-alert v-if="reviewError" :title="reviewError" type="error" show-icon :closable="false" />
-      <ul v-else class="review-list">
-        <li
-          v-for="task in reviewTasks"
-          :id="`automation-review-${task.id}`"
-          :key="task.id"
-          class="review-item"
-          tabindex="-1"
-        >
-          <div class="review-item__content">
-            <strong>{{ task.title || `任务 ${task.id}` }}</strong>
-            <span class="review-item__target">{{ task.target || '目标站未知' }}</span>
-            <span>{{ task.message || taskStatus(task).label }}</span>
-            <a
-              v-if="safeDetailUrl(task.result_url)"
-              :href="safeDetailUrl(task.result_url)"
-              target="_blank"
-              rel="noopener noreferrer"
-              >查看目标详情</a
-            >
-          </div>
-          <div class="review-item__actions">
-            <router-link
-              v-if="task.review_url?.startsWith('/seed-maintenance')"
-              :to="task.review_url"
-              class="review-action-link"
-            >
-              核对截图
-            </router-link>
-            <el-button
-              v-if="task.state === 'waiting_target'"
-              :disabled="!pluginEnabled"
-              @click="act(task, 'retry')"
-            >
-              重新核对
-            </el-button>
-            <el-button v-else-if="canReconcile(task)" type="primary" @click="reconcile(task)">
-              提交核对链接
-            </el-button>
-            <el-button
-              v-else-if="canRetry(task)"
-              :disabled="!pluginEnabled"
-              @click="act(task, 'retry')"
-            >
-              重试
-            </el-button>
-            <el-button v-else-if="canCancel(task)" type="danger" plain @click="act(task, 'cancel')">
-              取消任务
-            </el-button>
-          </div>
-        </li>
-        <li v-if="!reviewTasks.length" class="review-empty">目前没有需要人工处理的任务。</li>
-      </ul>
-    </el-card>
-    <div class="automation-workspace">
-      <el-card
-        id="automation-rules-panel"
-        tabindex="-1"
-        shadow="never"
-        class="panel"
-        :class="{ 'panel--collapsed': !rulesExpanded }"
-      >
-        <template #header
-          ><div class="card-head">
-            <AutomationDisclosure
-              title="自动化规则"
-              :summary="rulesSummary"
-              :expanded="rulesExpanded"
-              controls="automation-rules"
-              @toggle="rulesExpanded = !rulesExpanded"
-            /><el-switch
-              v-model="form.enabled"
-              aria-label="允许执行自动转种规则"
-              active-text="允许运行"
-              inactive-text="暂停运行"
-            /></div
-        ></template>
-        <div id="automation-rules" v-show="rulesExpanded">
-          <el-form :model="form" label-position="top" class="rules-layout" @submit.prevent>
-            <section class="rule-group" aria-labelledby="automation-route-title">
-              <h4 id="automation-route-title">站点与下载</h4>
-              <div class="form-grid">
-                <el-form-item label="源站">
-                  <el-select v-model="form.source_site" filterable placeholder="选择已有站点">
-                    <el-option
-                      v-for="site in sites"
-                      :key="site.id"
-                      :label="`${site.name} (${site.id})`"
-                      :value="site.id"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="目标站">
-                  <el-select
-                    v-model="form.target_sites"
-                    filterable
-                    multiple
-                    collapse-tags
-                    collapse-tags-tooltip
-                    placeholder="选择一个或多个目标站"
-                    @change="syncTargetSites"
-                  >
-                    <el-option
-                      v-for="site in sites"
-                      :key="site.id"
-                      :label="`${site.name} (${site.id})`"
-                      :value="site.id"
-                      :disabled="site.id === form.source_site"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="下载器">
-                  <el-select v-model="form.downloader_id" clearable placeholder="选择已配置下载器">
-                    <el-option
-                      v-for="d in downloaders"
-                      :key="d.id"
-                      :label="d.name || d.id"
-                      :value="d.id"
-                    />
-                  </el-select>
-                </el-form-item>
-                <el-form-item label="源种保存目录">
-                  <el-input v-model="form.save_path" placeholder="下载器可访问的路径" />
-                </el-form-item>
-                <el-form-item label="磁盘预留空间（GiB）" class="full-width">
-                  <el-input-number v-model="reserveSpace" :min="0" :precision="1" />
-                  <span class="hint">仅在保存目录与 qB 默认目录一致时可核实可用空间。</span>
-                </el-form-item>
-              </div>
-            </section>
-            <section class="rule-group" aria-labelledby="automation-filters-title">
-              <h4 id="automation-filters-title">候选筛选</h4>
-              <div class="form-grid">
-                <el-form-item label="单种体积范围（GiB）" class="full-width">
-                  <div class="range">
-                    <el-input-number
-                      v-model="form.min_size_gib"
-                      :min="0.1"
-                      :precision="1"
-                      aria-label="最小体积（GiB）"
-                    />
-                    <span>至</span>
-                    <el-input-number
-                      v-model="form.max_size_gib"
-                      :min="0.1"
-                      :precision="1"
-                      aria-label="最大体积（GiB）"
-                    />
-                  </div>
-                </el-form-item>
-                <el-form-item label="最少做种人数">
-                  <el-input-number v-model="form.min_seeders" :min="0" />
-                </el-form-item>
-                <el-form-item label="最少下载人数">
-                  <el-input-number v-model="minLeechers" :min="0" />
-                </el-form-item>
-              </div>
-              <details class="policy-summary">
-                <summary>查看固定筛选规则</summary>
-                <ul>
-                  <li>只选源站官方种子，按完整种子体积排序。</li>
-                  <li>跳过禁转、限制转载、分集或已下载的资源。</li>
-                  <li v-if="isZmptSource">织梦下载前检查「辅种」栏。</li>
-                  <li v-else>预览和下载前核对各目标站。</li>
-                </ul>
-              </details>
-            </section>
-            <section class="rule-group" aria-labelledby="automation-schedule-title">
-              <h4 id="automation-schedule-title">批次与计划</h4>
-              <div class="form-grid">
-                <template v-if="isZmptSource">
-                  <el-form-item label="每批下载数量">
-                    <el-input-number v-model="form.batch_size" :min="1" :max="100" />
-                  </el-form-item>
-                  <el-form-item label="批次间隔（秒）">
-                    <el-input-number
-                      v-model="form.batch_interval_seconds"
-                      :min="0"
-                      :max="2147483647"
-                      :precision="0"
-                      :step="1"
-                    />
-                  </el-form-item>
-                  <p class="group-hint full-width">
-                    织梦上一批处理结束后开始计时。0 秒表示连续处理，首批无需等待。
-                  </p>
-                </template>
-                <el-form-item label="每月源资源数上限">
-                  <el-input-number v-model="form.monthly_limit" :min="1" :max="100" />
-                  <span class="hint">按确认发布的源资源计数。</span>
-                </el-form-item>
-                <el-form-item label="月度计划">
-                  <el-switch v-model="form.schedule_enabled" aria-label="启用月度计划" />
-                  <span class="hint">按上海时区执行。</span>
-                </el-form-item>
-                <el-form-item label="每月日期">
-                  <el-input-number v-model="form.schedule_day" :min="1" :max="28" />
-                </el-form-item>
-                <el-form-item label="执行时间">
-                  <el-time-picker
-                    v-model="form.schedule_time"
-                    format="HH:mm"
-                    value-format="HH:mm"
+      <template #header
+        ><div class="card-head">
+          <AutomationDisclosure
+            title="自动化规则"
+            :summary="rulesSummary"
+            :expanded="rulesExpanded"
+            controls="automation-rules"
+            @toggle="rulesExpanded = !rulesExpanded"
+          /><el-switch
+            v-model="form.enabled"
+            aria-label="允许执行自动转种规则"
+            active-text="允许运行"
+            inactive-text="暂停运行"
+          /></div
+      ></template>
+      <div id="automation-rules" v-show="rulesExpanded">
+        <el-form :model="form" label-position="top" class="rules-layout" @submit.prevent>
+          <section class="rule-group" aria-labelledby="automation-route-title">
+            <h4 id="automation-route-title">站点与下载</h4>
+            <div class="form-grid">
+              <el-form-item label="源站">
+                <el-select v-model="form.source_site" filterable placeholder="选择已有站点">
+                  <el-option
+                    v-for="site in sites"
+                    :key="site.id"
+                    :label="`${site.name} (${site.id})`"
+                    :value="site.id"
                   />
-                </el-form-item>
-              </div>
-              <p class="group-hint">队列顺序检查，实际下载并发由 qB 控制。</p>
-            </section>
-            <section class="rule-group" aria-labelledby="automation-publish-title">
-              <h4 id="automation-publish-title">发布与目标种子</h4>
-              <div class="form-grid">
-                <el-form-item label="目标种子标签">
-                  <el-input
-                    v-model="form.target_tags"
-                    clearable
-                    placeholder="多个标签用英文逗号分隔"
+                </el-select>
+              </el-form-item>
+              <el-form-item label="目标站">
+                <el-select
+                  v-model="form.target_sites"
+                  filterable
+                  multiple
+                  collapse-tags
+                  collapse-tags-tooltip
+                  placeholder="选择一个或多个目标站"
+                  @change="syncTargetSites"
+                >
+                  <el-option
+                    v-for="site in sites"
+                    :key="site.id"
+                    :label="`${site.name} (${site.id})`"
+                    :value="site.id"
+                    :disabled="site.id === form.source_site"
                   />
-                </el-form-item>
-                <el-form-item label="目标种子分类">
-                  <el-input
-                    v-model="form.target_category"
-                    clearable
-                    placeholder="qB 分类，可留空"
+                </el-select>
+              </el-form-item>
+              <el-form-item label="下载器">
+                <el-select v-model="form.downloader_id" clearable placeholder="选择已配置下载器">
+                  <el-option
+                    v-for="d in downloaders"
+                    :key="d.id"
+                    :label="d.name || d.id"
+                    :value="d.id"
                   />
-                </el-form-item>
-                <el-form-item label="目标做种目录" class="full-width">
-                  <el-input
-                    v-model="form.target_save_path"
-                    clearable
-                    placeholder="留空时使用源数据位置"
-                  />
-                  <span class="hint">填写时该目录需已有对应文件，插件不会移动文件。</span>
-                </el-form-item>
-                <el-form-item label="自动发布" class="full-width">
-                  <el-switch v-model="form.auto_publish" aria-label="启用自动发布" />
-                  <span class="hint">开启后，文件完整、资料齐备的种子会发布到目标站。</span>
-                </el-form-item>
-              </div>
-              <details class="policy-summary">
-                <summary>查看发布与重复项处理规则</summary>
-                <ul>
-                  <li>NovaHD 按站点回执判定成功或重复。结果不明时等待核对，不自动重传。</li>
-                  <li>
-                    其他目标站在发布前查重。所有选中目标都确认重复时，才移除源 qB 任务并保留文件。
-                  </li>
-                </ul>
-              </details>
-            </section>
-          </el-form>
-          <div class="rules-footer">
-            <div class="actions">
-              <el-button type="primary" :loading="saving" @click="save">保存规则</el-button>
-              <el-button
-                plain
-                :disabled="Boolean(runDisabledReason)"
-                :loading="running"
-                @click="run"
-              >
-                运行计划
-              </el-button>
-              <span v-if="ruleDraftDirty" class="draft-indicator" role="status">规则未保存</span>
+                </el-select>
+              </el-form-item>
+              <el-form-item label="源种保存目录">
+                <el-input v-model="form.save_path" placeholder="下载器可访问的路径" />
+              </el-form-item>
+              <el-form-item label="磁盘预留空间（GiB）" class="full-width">
+                <el-input-number v-model="reserveSpace" :min="0" :precision="1" />
+                <span class="hint">仅在保存目录与 qB 默认目录一致时可核实可用空间。</span>
+              </el-form-item>
             </div>
-            <p v-if="runDisabledReason" class="hint">{{ runDisabledReason }}</p>
-            <p v-else class="hint">运行计划使用已保存的规则。</p>
+          </section>
+          <section class="rule-group" aria-labelledby="automation-filters-title">
+            <h4 id="automation-filters-title">候选筛选</h4>
+            <div class="form-grid">
+              <el-form-item label="单种体积范围（GiB）" class="full-width">
+                <div class="range">
+                  <el-input-number
+                    v-model="form.min_size_gib"
+                    :min="0.1"
+                    :precision="1"
+                    aria-label="最小体积（GiB）"
+                  />
+                  <span>至</span>
+                  <el-input-number
+                    v-model="form.max_size_gib"
+                    :min="0.1"
+                    :precision="1"
+                    aria-label="最大体积（GiB）"
+                  />
+                </div>
+              </el-form-item>
+              <el-form-item label="最少做种人数">
+                <el-input-number v-model="form.min_seeders" :min="0" />
+              </el-form-item>
+              <el-form-item label="最少下载人数">
+                <el-input-number v-model="minLeechers" :min="0" />
+              </el-form-item>
+            </div>
+            <details class="policy-summary">
+              <summary>查看固定筛选规则</summary>
+              <ul>
+                <li>只选源站官方种子，按完整种子体积排序。</li>
+                <li>跳过禁转、限制转载、分集或已下载的资源。</li>
+                <li v-if="isZmptSource">织梦下载前检查「辅种」栏。</li>
+                <li v-else>预览和下载前核对各目标站。</li>
+              </ul>
+            </details>
+          </section>
+          <section class="rule-group" aria-labelledby="automation-schedule-title">
+            <h4 id="automation-schedule-title">批次与计划</h4>
+            <div class="form-grid">
+              <template v-if="isZmptSource">
+                <el-form-item label="每批下载数量">
+                  <el-input-number v-model="form.batch_size" :min="1" :max="100" />
+                </el-form-item>
+                <el-form-item label="批次间隔（秒）">
+                  <el-input-number
+                    v-model="form.batch_interval_seconds"
+                    :min="0"
+                    :max="2147483647"
+                    :precision="0"
+                    :step="1"
+                  />
+                </el-form-item>
+                <p class="group-hint full-width">
+                  织梦上一批处理结束后开始计时。0 秒表示连续处理，首批无需等待。
+                </p>
+              </template>
+              <el-form-item label="每月源资源数上限">
+                <el-input-number v-model="form.monthly_limit" :min="1" :max="100" />
+                <span class="hint">按确认发布的源资源计数。</span>
+              </el-form-item>
+              <el-form-item label="月度计划">
+                <el-switch v-model="form.schedule_enabled" aria-label="启用月度计划" />
+                <span class="hint">按上海时区执行。</span>
+              </el-form-item>
+              <el-form-item label="每月日期">
+                <el-input-number v-model="form.schedule_day" :min="1" :max="28" />
+              </el-form-item>
+              <el-form-item label="执行时间">
+                <el-time-picker v-model="form.schedule_time" format="HH:mm" value-format="HH:mm" />
+              </el-form-item>
+            </div>
+            <p class="group-hint">队列顺序检查，实际下载并发由 qB 控制。</p>
+          </section>
+          <section class="rule-group" aria-labelledby="automation-publish-title">
+            <h4 id="automation-publish-title">发布与目标种子</h4>
+            <div class="form-grid">
+              <el-form-item label="目标种子标签">
+                <el-input
+                  v-model="form.target_tags"
+                  clearable
+                  placeholder="多个标签用英文逗号分隔"
+                />
+              </el-form-item>
+              <el-form-item label="目标种子分类">
+                <el-input v-model="form.target_category" clearable placeholder="qB 分类，可留空" />
+              </el-form-item>
+              <el-form-item label="目标做种目录" class="full-width">
+                <el-input
+                  v-model="form.target_save_path"
+                  clearable
+                  placeholder="留空时使用源数据位置"
+                />
+                <span class="hint">填写时该目录需已有对应文件，插件不会移动文件。</span>
+              </el-form-item>
+              <el-form-item label="自动发布" class="full-width">
+                <el-switch v-model="form.auto_publish" aria-label="启用自动发布" />
+                <span class="hint">开启后，文件完整、资料齐备的种子会发布到目标站。</span>
+              </el-form-item>
+            </div>
+            <details class="policy-summary">
+              <summary>查看发布与重复项处理规则</summary>
+              <ul>
+                <li>NovaHD 按站点回执判定成功或重复。结果不明时等待核对，不自动重传。</li>
+                <li>
+                  其他目标站在发布前查重。所有选中目标都确认重复时，才移除源 qB 任务并保留文件。
+                </li>
+              </ul>
+            </details>
+          </section>
+        </el-form>
+        <div class="rules-footer">
+          <div class="actions">
+            <el-button type="primary" :loading="saving" @click="save">保存规则</el-button>
+            <el-button plain :disabled="Boolean(runDisabledReason)" :loading="running" @click="run">
+              运行计划
+            </el-button>
+            <span v-if="ruleDraftDirty" class="draft-indicator" role="status">规则未保存</span>
+          </div>
+          <p v-if="runDisabledReason" class="hint">{{ runDisabledReason }}</p>
+          <p v-else class="hint">运行计划使用已保存的规则。</p>
+        </div>
+      </div>
+    </el-card>
+    <el-card
+      v-show="activeSection === 'candidates'"
+      id="automation-candidates-panel"
+      role="tabpanel"
+      aria-labelledby="automation-candidates-tab"
+      shadow="never"
+      class="panel"
+      :class="{ 'panel--collapsed': !previewExpanded }"
+      ><template #header
+        ><div class="card-head">
+          <AutomationDisclosure
+            title="候选预览"
+            :summary="candidateSummary"
+            :expanded="previewExpanded"
+            controls="automation-candidates"
+            @toggle="previewExpanded = !previewExpanded"
+          />
+          <el-button :loading="previewing" @click="preview">
+            {{ previewError ? '重试预览' : hasPreview ? '重新预览' : '预览候选' }}
+          </el-button>
+        </div></template
+      >
+      <div id="automation-candidates" v-show="previewExpanded">
+        <el-alert
+          v-if="previewError"
+          :title="previewError"
+          type="error"
+          show-icon
+          :closable="false"
+        />
+        <div v-if="hasPreview" class="preview-toolbar">
+          <div class="preview-meta">
+            <strong>{{ eligibleCount }} 个可选</strong>
+            <span>{{ candidates.length }} 个候选 · {{ formatPreviewTime(previewedAt) }}</span>
+          </div>
+          <div v-if="candidates.length" class="preview-selection">
+            <span>已选 {{ selected.length }} 项</span>
+            <el-button
+              type="primary"
+              plain
+              :disabled="
+                !pluginEnabled ||
+                !selected.length ||
+                previewSitesMismatch ||
+                batchIntervalDirty ||
+                running
+              "
+              :loading="running"
+              @click="enqueueSelected"
+              >将选中项目加入队列</el-button
+            >
           </div>
         </div>
-      </el-card>
-      <div class="automation-main">
-        <el-card
-          id="automation-candidates-panel"
-          tabindex="-1"
-          shadow="never"
-          class="panel"
-          :class="{ 'panel--collapsed': !previewExpanded }"
-          ><template #header
-            ><div class="card-head">
-              <AutomationDisclosure
-                title="候选预览"
-                :summary="candidateSummary"
-                :expanded="previewExpanded"
-                controls="automation-candidates"
-                @toggle="previewExpanded = !previewExpanded"
-              />
-              <el-button :loading="previewing" @click="preview">
-                {{ previewError ? '重试预览' : hasPreview ? '重新预览' : '预览候选' }}
-              </el-button>
-            </div></template
-          >
-          <div id="automation-candidates" v-show="previewExpanded">
-            <el-alert
-              v-if="previewError"
-              :title="previewError"
-              type="error"
-              show-icon
-              :closable="false"
-            />
-            <div v-if="hasPreview" class="preview-toolbar">
-              <div class="preview-meta">
-                <strong>{{ eligibleCount }} 个可选</strong>
-                <span>{{ candidates.length }} 个候选 · {{ formatPreviewTime(previewedAt) }}</span>
-              </div>
-              <div v-if="candidates.length" class="preview-selection">
-                <span>已选 {{ selected.length }} 项</span>
-                <el-button
-                  type="primary"
-                  plain
-                  :disabled="
-                    !pluginEnabled ||
-                    !selected.length ||
-                    previewSitesMismatch ||
-                    batchIntervalDirty ||
-                    running
-                  "
-                  :loading="running"
-                  @click="enqueueSelected"
-                  >将选中项目加入队列</el-button
+        <p v-if="hasPreview && batchIntervalDirty" class="hint queue-hint">
+          请先保存新的批次间隔，再将候选加入队列。
+        </p>
+        <el-alert
+          v-if="previewRulesChanged"
+          title="当前部分筛选规则与预览时不同，候选仅供参考；加入队列时服务端仍会按当前规则复核。"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-alert
+          v-if="previewSitesMismatch"
+          title="候选预览的源站或目标站与当前已保存站点不同。请保存规则并重新预览后再加入队列。"
+          type="error"
+          :closable="false"
+          show-icon
+        />
+        <div v-if="!hasPreview || !candidates.length" class="empty-preview">
+          <Search aria-hidden="true" />
+          <div>
+            <strong>{{ hasPreview ? '暂无符合条件的候选' : '等待候选预览' }}</strong>
+            <p>
+              {{ hasPreview ? '可调整筛选规则后重新预览。' : '预览仅查询当前规则下可转种的资源。' }}
+            </p>
+          </div>
+        </div>
+        <el-table
+          v-else
+          class="automation-table"
+          :key="previewedAt ?? 'unknown'"
+          row-key="id"
+          :data="candidates"
+          @selection-change="(rows: Candidate[]) => (selected = rows)"
+          ><el-table-column
+            type="selection"
+            width="48"
+            reserve-selection
+            :selectable="(row: Candidate) => row.eligible"
+          /><el-table-column label="候选" min-width="180"
+            ><template #default="s">
+              <div class="candidate-title">{{ s.row.title }}</div>
+              <div class="row-meta">{{ formatSize(s.row.size) }} · {{ s.row.seeders }} 人做种</div>
+              <a
+                v-if="safeDetailUrl(s.row.detail_url)"
+                class="candidate-detail-link"
+                :href="safeDetailUrl(s.row.detail_url)"
+                :aria-label="`在新标签页打开 ${s.row.title || `#${s.row.id}`} 的种子详情`"
+                target="_blank"
+                rel="noopener noreferrer"
+                @click.stop
+                >详情</a
+              >
+              <div class="candidate-badges">
+                <el-tag v-if="s.row.official" size="small" type="success" effect="plain"
+                  >官方</el-tag
+                >
+                <el-tag v-if="s.row.episode" size="small" type="warning" effect="plain"
+                  >分集</el-tag
+                >
+                <el-tag v-if="s.row.previously_downloaded" size="small" type="info" effect="plain"
+                  >已下载</el-tag
                 >
               </div>
-            </div>
-            <p v-if="hasPreview && batchIntervalDirty" class="hint queue-hint">
-              请先保存新的批次间隔，再将候选加入队列。
-            </p>
-            <el-alert
-              v-if="previewRulesChanged"
-              title="当前部分筛选规则与预览时不同，候选仅供参考；加入队列时服务端仍会按当前规则复核。"
-              type="warning"
-              :closable="false"
-              show-icon
-            />
-            <el-alert
-              v-if="previewSitesMismatch"
-              title="候选预览的源站或目标站与当前已保存站点不同。请保存规则并重新预览后再加入队列。"
-              type="error"
-              :closable="false"
-              show-icon
-            />
-            <div v-if="!hasPreview || !candidates.length" class="empty-preview">
-              <Search aria-hidden="true" />
-              <div>
-                <strong>{{ hasPreview ? '暂无符合条件的候选' : '等待候选预览' }}</strong>
-                <p>
-                  {{
-                    hasPreview ? '可调整筛选规则后重新预览。' : '预览仅查询当前规则下可转种的资源。'
-                  }}
-                </p>
+              <div v-if="s.row.targets?.length" class="candidate-targets">
+                <el-tag
+                  v-for="target in s.row.targets"
+                  :key="target.site"
+                  size="small"
+                  effect="plain"
+                  :type="candidateTargetStatus(target).type"
+                >
+                  {{ target.site }} · {{ candidateTargetStatus(target).label }}
+                </el-tag>
               </div>
-            </div>
-            <el-table
-              v-else
-              class="automation-table"
-              :key="previewedAt ?? 'unknown'"
-              row-key="id"
-              :data="candidates"
-              @selection-change="(rows: Candidate[]) => (selected = rows)"
-              ><el-table-column
-                type="selection"
-                width="48"
-                reserve-selection
-                :selectable="(row: Candidate) => row.eligible"
-              /><el-table-column label="候选" min-width="180"
-                ><template #default="s">
-                  <div class="candidate-title">{{ s.row.title }}</div>
-                  <div class="row-meta">
-                    {{ formatSize(s.row.size) }} · {{ s.row.seeders }} 人做种
-                  </div>
-                  <a
-                    v-if="safeDetailUrl(s.row.detail_url)"
-                    class="candidate-detail-link"
-                    :href="safeDetailUrl(s.row.detail_url)"
-                    :aria-label="`在新标签页打开 ${s.row.title || `#${s.row.id}`} 的种子详情`"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    @click.stop
-                    >详情</a
-                  >
-                  <div class="candidate-badges">
-                    <el-tag v-if="s.row.official" size="small" type="success" effect="plain"
-                      >官方</el-tag
-                    >
-                    <el-tag v-if="s.row.episode" size="small" type="warning" effect="plain"
-                      >分集</el-tag
-                    >
-                    <el-tag
-                      v-if="s.row.previously_downloaded"
-                      size="small"
-                      type="info"
-                      effect="plain"
-                      >已下载</el-tag
-                    >
-                  </div>
-                  <div v-if="s.row.targets?.length" class="candidate-targets">
-                    <el-tag
-                      v-for="target in s.row.targets"
-                      :key="target.site"
-                      size="small"
-                      effect="plain"
-                      :type="candidateTargetStatus(target).type"
-                    >
-                      {{ target.site }} · {{ candidateTargetStatus(target).label }}
-                    </el-tag>
-                  </div>
-                </template></el-table-column
-              ><el-table-column label="资格与原因" min-width="120"
-                ><template #default="s"
-                  ><el-tag :type="candidateStatus(s.row).type">{{
-                    candidateStatus(s.row).label
-                  }}</el-tag>
-                  <div v-if="s.row.reasons?.length" class="row-meta">
-                    {{ s.row.reasons.join('；') }}
-                  </div>
-                </template>
-              </el-table-column></el-table
+            </template></el-table-column
+          ><el-table-column label="资格与原因" min-width="120"
+            ><template #default="s"
+              ><el-tag :type="candidateStatus(s.row).type">{{
+                candidateStatus(s.row).label
+              }}</el-tag>
+              <div v-if="s.row.reasons?.length" class="row-meta">
+                {{ s.row.reasons.join('；') }}
+              </div>
+            </template>
+          </el-table-column></el-table
+        >
+      </div>
+    </el-card>
+    <div
+      v-show="activeSection === 'records'"
+      id="automation-records-panel"
+      class="automation-records"
+      role="tabpanel"
+      aria-labelledby="automation-records-tab"
+    >
+      <el-card shadow="never" class="panel" :class="{ 'panel--collapsed': !recordsExpanded }"
+        ><template #header>
+          <div class="card-head">
+            <AutomationDisclosure
+              title="任务与运行记录"
+              :summary="recordsSummary"
+              :expanded="recordsExpanded"
+              controls="automation-records"
+              @toggle="recordsExpanded = !recordsExpanded"
+            />
+            <el-button size="small" :loading="refreshingRecords" @click="refreshRecords"
+              >刷新记录</el-button
             >
           </div>
-        </el-card>
-        <el-card
-          id="automation-records-panel"
-          tabindex="-1"
-          shadow="never"
-          class="panel"
-          :class="{ 'panel--collapsed': !recordsExpanded }"
-          ><template #header>
-            <div class="card-head">
-              <AutomationDisclosure
-                title="任务与运行记录"
-                :summary="recordsSummary"
-                :expanded="recordsExpanded"
-                controls="automation-records"
-                @toggle="recordsExpanded = !recordsExpanded"
-              />
-              <el-button size="small" :loading="refreshingRecords" @click="refreshRecords"
-                >刷新记录</el-button
-              >
-            </div>
-          </template>
-          <div id="automation-records" v-show="recordsExpanded">
-            <div v-if="reviewTasks.length" class="review-notice">
-              <span>{{ reviewTasks.length }} 条任务需要人工核对</span>
-              <button
-                class="quiet-link"
-                type="button"
-                @click="scrollToPanel('automation-review-panel')"
-              >
-                前往核对
-              </button>
-            </div>
-            <el-tabs v-model="recordTab">
-              <el-tab-pane label="下载任务" name="tasks">
-                <el-table :data="tasks" empty-text="暂无任务" class="automation-table">
-                  <el-table-column label="种子与站点" min-width="170">
-                    <template #default="{ row }">
-                      <div class="candidate-title">{{ row.title }}</div>
-                      <div class="row-meta">
-                        {{ siteName(row.source) }} → {{ siteName(row.target) }}
-                      </div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="进度与状态" min-width="145">
-                    <template #default="{ row }">
-                      <el-tag :type="taskStatus(row).type" effect="plain">{{
-                        taskStatus(row).label
-                      }}</el-tag>
-                      <div v-if="row.message" class="row-meta">{{ row.message }}</div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="操作" min-width="105">
-                    <template #default="{ row }">
-                      <div class="record-actions">
-                        <el-button
-                          v-if="canRetry(row)"
-                          :disabled="!pluginEnabled"
-                          link
-                          @click="act(row, 'retry')"
-                        >
-                          {{ row.state === 'waiting_target' ? '重新核对' : '重试' }}
-                        </el-button>
-                        <el-button v-if="canReconcile(row)" link @click="reconcile(row)"
-                          >提交核对链接</el-button
-                        >
-                        <el-link
-                          v-if="safeDetailUrl(row.result_url)"
-                          :href="safeDetailUrl(row.result_url)"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          >目标详情</el-link
-                        >
-                        <el-button
-                          v-if="canCancel(row)"
-                          link
-                          type="danger"
-                          @click="act(row, 'cancel')"
-                          >取消</el-button
-                        >
-                      </div>
-                    </template>
-                  </el-table-column>
-                </el-table>
-              </el-tab-pane>
-              <el-tab-pane label="运行记录" name="runs">
-                <el-table :data="runs" empty-text="暂无运行" class="automation-table">
-                  <el-table-column label="运行" min-width="155">
-                    <template #default="{ row }">
-                      <div class="run-time">{{ formatRunTime(row.created_at) }}</div>
-                      <div class="row-meta">{{ row.id }}</div>
-                    </template>
-                  </el-table-column>
-                  <el-table-column label="状态与信息" min-width="180">
-                    <template #default="{ row }">
-                      <el-tag :type="runStatus(row).type" effect="plain">{{
-                        runStatus(row).label
-                      }}</el-tag>
-                      <div v-if="row.next_batch_at" class="row-meta">
-                        下批预计 {{ formatRunTime(row.next_batch_at) }}
-                      </div>
-                      <div v-if="row.message" class="row-meta">{{ row.message }}</div>
-                    </template>
-                  </el-table-column>
-                </el-table>
-              </el-tab-pane>
-            </el-tabs>
+        </template>
+        <div id="automation-records" v-show="recordsExpanded">
+          <div v-if="reviewTasks.length" class="review-notice">
+            <span>{{ reviewTasks.length }} 条任务需要人工核对</span>
+            <button
+              class="quiet-link"
+              type="button"
+              @click="scrollToPanel('automation-review-panel')"
+            >
+              前往核对
+            </button>
           </div>
-        </el-card>
-      </div>
+          <el-tabs v-model="recordTab">
+            <el-tab-pane label="下载任务" name="tasks">
+              <el-table :data="tasks" empty-text="暂无任务" class="automation-table">
+                <el-table-column label="种子与站点" min-width="170">
+                  <template #default="{ row }">
+                    <div class="candidate-title">{{ row.title }}</div>
+                    <div class="row-meta">
+                      {{ siteName(row.source) }} → {{ siteName(row.target) }}
+                    </div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="进度与状态" min-width="145">
+                  <template #default="{ row }">
+                    <el-tag :type="taskStatus(row).type" effect="plain">{{
+                      taskStatus(row).label
+                    }}</el-tag>
+                    <div v-if="row.message" class="row-meta">{{ row.message }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="操作" min-width="105">
+                  <template #default="{ row }">
+                    <div class="record-actions">
+                      <el-button
+                        v-if="canRetry(row)"
+                        :disabled="!pluginEnabled"
+                        link
+                        @click="act(row, 'retry')"
+                      >
+                        {{ row.state === 'waiting_target' ? '重新核对' : '重试' }}
+                      </el-button>
+                      <el-button v-if="canReconcile(row)" link @click="reconcile(row)"
+                        >提交核对链接</el-button
+                      >
+                      <el-link
+                        v-if="safeDetailUrl(row.result_url)"
+                        :href="safeDetailUrl(row.result_url)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        >目标详情</el-link
+                      >
+                      <el-button
+                        v-if="canCancel(row)"
+                        link
+                        type="danger"
+                        @click="act(row, 'cancel')"
+                        >取消</el-button
+                      >
+                    </div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+            <el-tab-pane label="运行记录" name="runs">
+              <el-table :data="runs" empty-text="暂无运行" class="automation-table">
+                <el-table-column label="运行" min-width="155">
+                  <template #default="{ row }">
+                    <div class="run-time">{{ formatRunTime(row.created_at) }}</div>
+                    <div class="row-meta">{{ row.id }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column label="状态与信息" min-width="180">
+                  <template #default="{ row }">
+                    <el-tag :type="runStatus(row).type" effect="plain">{{
+                      runStatus(row).label
+                    }}</el-tag>
+                    <div v-if="row.next_batch_at" class="row-meta">
+                      下批预计 {{ formatRunTime(row.next_batch_at) }}
+                    </div>
+                    <div v-if="row.message" class="row-meta">{{ row.message }}</div>
+                  </template>
+                </el-table-column>
+              </el-table>
+            </el-tab-pane>
+          </el-tabs>
+        </div>
+      </el-card>
+      <el-card
+        v-if="reviewTasks.length || reviewError"
+        id="automation-review-panel"
+        tabindex="-1"
+        shadow="never"
+        class="panel review-panel"
+      >
+        <template #header>
+          <div class="card-head">
+            <div>
+              <strong>待核对任务</strong>
+              <el-tag v-if="reviewTasks.length" class="review-count" type="warning" effect="plain">
+                {{ reviewTasks.length }}
+              </el-tag>
+            </div>
+            <el-button size="small" :loading="reviewLoading" @click="loadReviewTasks"
+              >刷新</el-button
+            >
+          </div>
+        </template>
+        <el-alert
+          v-if="reviewError"
+          :title="reviewError"
+          type="error"
+          show-icon
+          :closable="false"
+        />
+        <ul v-else class="review-list">
+          <li
+            v-for="task in reviewTasks"
+            :id="`automation-review-${task.id}`"
+            :key="task.id"
+            class="review-item"
+            tabindex="-1"
+          >
+            <div class="review-item__content">
+              <strong>{{ task.title || `任务 ${task.id}` }}</strong>
+              <span class="review-item__target">{{ task.target || '目标站未知' }}</span>
+              <span>{{ task.message || taskStatus(task).label }}</span>
+              <a
+                v-if="safeDetailUrl(task.result_url)"
+                :href="safeDetailUrl(task.result_url)"
+                target="_blank"
+                rel="noopener noreferrer"
+                >查看目标详情</a
+              >
+            </div>
+            <div class="review-item__actions">
+              <router-link
+                v-if="task.review_url?.startsWith('/seed-maintenance')"
+                :to="task.review_url"
+                class="review-action-link"
+              >
+                核对截图
+              </router-link>
+              <el-button
+                v-if="task.state === 'waiting_target'"
+                :disabled="!pluginEnabled"
+                @click="act(task, 'retry')"
+              >
+                重新核对
+              </el-button>
+              <el-button v-else-if="canReconcile(task)" type="primary" @click="reconcile(task)">
+                提交核对链接
+              </el-button>
+              <el-button
+                v-else-if="canRetry(task)"
+                :disabled="!pluginEnabled"
+                @click="act(task, 'retry')"
+              >
+                重试
+              </el-button>
+              <el-button
+                v-else-if="canCancel(task)"
+                type="danger"
+                plain
+                @click="act(task, 'cancel')"
+              >
+                取消任务
+              </el-button>
+            </div>
+          </li>
+          <li v-if="!reviewTasks.length" class="review-empty">目前没有需要人工处理的任务。</li>
+        </ul>
+      </el-card>
     </div>
   </section>
 </template>
@@ -620,6 +612,9 @@ import AutomationDisclosure from './AutomationDisclosure.vue'
 
 const props = defineProps<{ pluginEnabled: boolean }>()
 const route = useRoute()
+
+type WorkflowSection = 'rules' | 'candidates' | 'records'
+const activeSection = ref<WorkflowSection>('rules')
 
 type Site = { id: string; name: string; baseURL: string }
 type Candidate = {
@@ -938,6 +933,28 @@ const recordsSummary = computed(
   () =>
     `下载任务 ${tasks.value.length} 条 · 运行记录 ${runs.value.length} 条 · 待核对 ${reviewTasks.value.length} 条`,
 )
+const workflowTabs = computed(() => [
+  {
+    id: 'rules' as const,
+    icon: Setting,
+    label: '自动化规则',
+    summary: '调整来源、筛选与计划',
+  },
+  {
+    id: 'candidates' as const,
+    icon: Search,
+    label: '候选预览',
+    summary: hasPreview.value ? `${eligibleCount.value} 个可选` : '查看符合条件的资源',
+  },
+  {
+    id: 'records' as const,
+    icon: Tickets,
+    label: '任务与记录',
+    summary: reviewTasks.value.length
+      ? `${reviewTasks.value.length} 条待核对`
+      : '查看任务与批次状态',
+  },
+])
 const scrollToPanel = async (id: string, block: ScrollLogicalPosition = 'start') => {
   await nextTick()
   const target = document.getElementById(id)
@@ -948,14 +965,41 @@ const scrollToPanel = async (id: string, block: ScrollLogicalPosition = 'start')
     block,
   })
 }
-const openSection = (section: 'rules' | 'candidates' | 'records', showRuns = false) => {
+const selectSection = (section: WorkflowSection) => {
+  activeSection.value = section
   if (section === 'rules') rulesExpanded.value = true
   if (section === 'candidates') previewExpanded.value = true
-  if (section === 'records') {
-    recordsExpanded.value = true
-    if (showRuns) recordTab.value = 'runs'
+  if (section === 'records') recordsExpanded.value = true
+}
+const onSectionKeydown = (event: KeyboardEvent, section: WorkflowSection) => {
+  const tabs = workflowTabs.value
+  const index = tabs.findIndex((tab) => tab.id === section)
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowRight':
+      nextIndex = (index + 1) % tabs.length
+      break
+    case 'ArrowLeft':
+      nextIndex = (index - 1 + tabs.length) % tabs.length
+      break
+    case 'Home':
+      nextIndex = 0
+      break
+    case 'End':
+      nextIndex = tabs.length - 1
+      break
+    default:
+      return
   }
-  return scrollToPanel(`automation-${section}-panel`)
+  const next = tabs[nextIndex]
+  if (!next) return
+  event.preventDefault()
+  selectSection(next.id)
+  document.getElementById(`automation-${next.id}-tab`)?.focus({ preventScroll: true })
+}
+const showRunRecords = () => {
+  selectSection('records')
+  recordTab.value = 'runs'
 }
 const load = async () => {
   loading.value = true
@@ -1209,7 +1253,7 @@ const runRequest = async (
     runs.value = [r.data.run, ...runs.value].filter(Boolean)
     ElMessage.success(r.data.run?.message || '已提交')
     await load()
-    await openSection('records', true)
+    showRunRecords()
   } catch (e) {
     ElMessage.error(
       axios.isAxiosError(e)
@@ -1284,7 +1328,9 @@ watch(
   () => route.query.review,
   async (value) => {
     if (value === undefined || value === null || value === '') return
+    selectSection('records')
     await loadReviewTasks()
+    if (route.query.review !== value || activeSection.value !== 'records') return
     const taskId = typeof value === 'string' && value !== 'all' ? value : ''
     await scrollToPanel(
       taskId ? `automation-review-${taskId}` : 'automation-review-panel',
@@ -1453,20 +1499,20 @@ onUnmounted(() => {
 }
 
 .quiet-link:focus-visible,
-.workflow-shortcuts button:focus-visible,
+.workflow-tabs button:focus-visible,
 .panel:focus-visible,
 .policy-summary summary:focus-visible {
   outline: 2px solid var(--star-accent);
   outline-offset: 3px;
 }
 
-.workflow-shortcuts {
+.workflow-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
-.workflow-shortcuts button {
+.workflow-tabs button {
   display: flex;
   min-width: 0;
   min-height: 52px;
@@ -1482,12 +1528,22 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.workflow-shortcuts button:hover {
+.workflow-tabs button:hover {
   border-color: var(--star-border-strong);
   background: var(--star-surface-muted);
 }
 
-.workflow-shortcuts button svg,
+.workflow-tabs button[aria-selected='true'] {
+  border-color: var(--star-accent);
+  background: var(--star-accent-soft);
+}
+
+.workflow-tabs button:focus-visible {
+  outline: 2px solid var(--star-accent);
+  outline-offset: 2px;
+}
+
+.workflow-tabs button svg,
 .empty-preview svg {
   flex: none;
   width: 18px;
@@ -1495,26 +1551,25 @@ onUnmounted(() => {
   color: var(--star-accent);
 }
 
-.workflow-shortcuts button span,
+.workflow-tabs button span,
 .preview-meta {
   display: grid;
   min-width: 0;
   gap: 2px;
 }
 
-.workflow-shortcuts strong {
+.workflow-tabs strong {
   font-size: 0.875rem;
   line-height: 1.35;
 }
 
-.workflow-shortcuts small {
+.workflow-tabs small {
   color: var(--star-muted);
   font-size: 0.75rem;
   line-height: 1.4;
 }
 
-.automation-workspace,
-.automation-main {
+.automation-records {
   display: grid;
   min-width: 0;
   gap: 14px;
@@ -1808,25 +1863,6 @@ onUnmounted(() => {
   padding: 3px 9px;
 }
 
-@container automation (min-width: 66rem) {
-  .automation-workspace {
-    grid-template-columns: minmax(0, 1fr) minmax(340px, 0.53fr);
-    align-items: start;
-  }
-
-  .automation-workspace > .panel {
-    grid-area: 1 / 2;
-  }
-
-  .automation-main {
-    grid-area: 1 / 1;
-  }
-
-  .rules-layout {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 @container automation (max-width: 41rem) {
   .rules-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -1850,19 +1886,19 @@ onUnmounted(() => {
     border-inline-start: 0;
   }
 
-  .workflow-shortcuts {
+  .workflow-tabs {
     gap: 5px;
   }
 
-  .workflow-shortcuts button {
-    min-height: 38px;
+  .workflow-tabs button {
+    min-height: 44px;
     justify-content: center;
     padding: 6px;
     text-align: center;
   }
 
-  .workflow-shortcuts small,
-  .workflow-shortcuts button svg {
+  .workflow-tabs small,
+  .workflow-tabs button svg {
     display: none;
   }
 
