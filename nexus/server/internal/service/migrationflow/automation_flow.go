@@ -90,7 +90,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 	d, err := s.downloader(task.DownloaderID)
 	if err != nil {
 		if task.State == "preparing" || task.State == repository.AutomationStateWaitingMedia {
-			s.waitForAutomationMedia(task, "等待下载器和飞牛客户端恢复连接")
+			s.waitForAutomationMedia(task, "等待下载器恢复连接")
 			return
 		}
 		s.failTask(task, "原生下载器不可用", false)

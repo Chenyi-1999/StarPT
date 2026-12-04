@@ -1,9 +1,9 @@
 package repair
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 )
@@ -24,13 +24,14 @@ type subtitleSelectionStream struct {
 }
 
 // resolveScreenshotSubtitleSelection 统一本地截图链路的字幕流探测与选择逻辑。
-func resolveScreenshotSubtitleSelection(
+func (decoder screenshotDecodeMode) resolveScreenshotSubtitleSelection(
+	ctx context.Context,
 	ffprobePath string,
 	videoPath string,
 	requestedSID int,
 	hasRequested bool,
 ) (ScreenshotSubtitleInspection, *subtitleSelectionStream, error) {
-	inspection, candidates, err := inspectLocalScreenshotSubtitleStreams(ffprobePath, videoPath)
+	inspection, candidates, err := decoder.inspectLocalScreenshotSubtitleStreams(ctx, ffprobePath, videoPath)
 	if err != nil {
 		return ScreenshotSubtitleInspection{}, nil, err
 	}
@@ -58,12 +59,12 @@ func resolveScreenshotSubtitleSelection(
 	return inspection, &candidate, nil
 }
 
-func inspectLocalScreenshotSubtitleStreams(ffprobePath, videoPath string) (ScreenshotSubtitleInspection, []subtitleSelectionStream, error) {
+func (decoder screenshotDecodeMode) inspectLocalScreenshotSubtitleStreams(ctx context.Context, ffprobePath, videoPath string) (ScreenshotSubtitleInspection, []subtitleSelectionStream, error) {
 	if strings.TrimSpace(ffprobePath) == "" {
 		return ScreenshotSubtitleInspection{}, nil, fmt.Errorf("ffprobe 不能为空")
 	}
 
-	cmd := exec.Command(
+	cmd := decoder.ffCommand(ctx,
 		ffprobePath,
 		"-v", "quiet",
 		"-print_format", "json",

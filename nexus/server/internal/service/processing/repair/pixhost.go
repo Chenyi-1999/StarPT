@@ -1,8 +1,11 @@
 package repair
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -12,17 +15,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/pt-nexus/server/internal/platform/logx"
 )
+
+const pixhostUploadEndpoint = "https://api.pixhost.to/images"
 
 const maxPosterBytes = 25 * 1024 * 1024
 const posterTransferLogModule = "迁移-海报转存"
 const posterTransferDownloadRetry = 2
 
 var (
+	rePixhostOriginalHost       = regexp.MustCompile(`^img[0-9]+\.pixhost\.to$`)
+	rePixhostOriginalPath       = regexp.MustCompile(`(?i)^/images/[0-9]+/[a-z0-9_.-]+\.(?:png|jpe?g|webp)$`)
+	rePixhostShowPath           = regexp.MustCompile(`(?i)^/show/[0-9]+/[a-z0-9_.-]+\.(?:png|jpe?g|webp)$`)
 	rePixhostDirect             = regexp.MustCompile(`(\d+)/([^/]+\.(?:jpg|jpeg|png|gif|webp))`)
 	rePixhostOgImage            = regexp.MustCompile(`(?is)<meta[^>]+property=["']og:image["'][^>]*content=["']([^"']+)["']`)
 	rePixhostImageTag           = regexp.MustCompile(`(?is)<img[^>]+id=["']image["'][^>]*src=["']([^"']+)["']`)
@@ -321,7 +328,7 @@ func writePosterTempFile(data []byte, contentType string) (string, error) {
 
 // UploadImageToPixhost 上传本地图片到 Pixhost，返回 show_url。
 func UploadImageToPixhost(imagePath string) (string, error) {
-	showURL, _, err := uploadToPixhostDirectStream(imagePath, "https://api.pixhost.to/images", func(string, ...any) {})
+	showURL, _, err := uploadToPixhostDirectStream(context.Background(), imagePath, pixhostUploadEndpoint, func(string, ...any) {})
 	return showURL, err
 }
 
@@ -336,8 +343,13 @@ func UploadImageToPixhostNarrative(imagePath string) (string, error) {
 // UploadImageToPixhostNarrativeWithLogger 按 Python 版日志风格上传图片到 Pixhost，支持主备域名切换。
 // 参数/返回：logLine 用于输出单行日志（可用于并发场景下的日志缓冲）。
 func UploadImageToPixhostNarrativeWithLogger(imagePath string, logLine func(string, ...any)) (string, error) {
+	return uploadPixhostNarrative(context.Background(), imagePath, logLine)
+}
+
+// uploadPixhostNarrative 在手动截图中保留原有的上传重试和备用域名。
+func uploadPixhostNarrative(ctx context.Context, imagePath string, logLine func(string, ...any)) (string, error) {
 	apiURLs := []string{
-		"https://api.pixhost.to/images",
+		pixhostUploadEndpoint,
 		"http://pt-nexus-proxy.sqing33.dpdns.org/https://api.pixhost.to/images",
 		"http://pt-nexus-proxy.1395251710.workers.dev/https://api.pixhost.to/images",
 	}
@@ -352,12 +364,15 @@ func UploadImageToPixhostNarrativeWithLogger(imagePath string, logLine func(stri
 	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
 		for i, apiURL := range apiURLs {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			domainName := "主域名"
 			if i != 0 {
 				domainName = "备用域名"
 			}
 			logLine("尝试使用%s: %s", domainName, apiURL)
-			showURL, statusCode, err := uploadToPixhostDirectStream(imagePath, apiURL, logLine)
+			showURL, statusCode, err := uploadToPixhostDirectStream(ctx, imagePath, apiURL, logLine)
 			if err == nil && strings.TrimSpace(showURL) != "" {
 				logLine("%s上传成功", domainName)
 				return showURL, nil
@@ -373,7 +388,11 @@ func UploadImageToPixhostNarrativeWithLogger(imagePath string, logLine func(stri
 			logLine("%s上传失败，尝试下一个", domainName)
 		}
 		if attempt < maxRetries {
-			time.Sleep(2 * time.Second)
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
 		}
 	}
 
@@ -384,95 +403,198 @@ func UploadImageToPixhostNarrativeWithLogger(imagePath string, logLine func(stri
 	return "", fmt.Errorf("Pixhost 上传失败")
 }
 
-func uploadToPixhostDirectStream(imagePath string, apiURL string, logLine func(string, ...any)) (string, int, error) {
-	pr, pw := io.Pipe()
-	writer := multipart.NewWriter(pw)
+type pixhostUploadURLs struct {
+	Show  string
+	Image string
+}
 
-	var (
-		writeErr error
-		once     sync.Once
-	)
-	closeWithErr := func(err error) {
-		once.Do(func() {
-			writeErr = err
-			_ = pw.CloseWithError(err)
-		})
+// readPixhostUploadURLs 兼容 Pixhost 回执中的旧字段和新版原图字段。
+func readPixhostUploadURLs(raw map[string]any) pixhostUploadURLs {
+	return pixhostUploadURLs{
+		Show:  strings.TrimSpace(toStringAny(raw["show_url"], "")),
+		Image: strings.TrimSpace(toStringAny(raw["image_url"], "")),
 	}
+}
 
-	go func() {
-		defer func() {
-			if writeErr == nil {
-				_ = pw.Close()
-			}
-		}()
-		defer writer.Close()
-
-		file, err := os.Open(imagePath)
-		if err != nil {
-			closeWithErr(err)
-			return
-		}
-		defer file.Close()
-
-		part, err := writer.CreateFormFile("img", filepath.Base(imagePath))
-		if err != nil {
-			closeWithErr(err)
-			return
-		}
-		if _, err := io.Copy(part, file); err != nil {
-			closeWithErr(err)
-			return
-		}
-		if err := writer.WriteField("content_type", "0"); err != nil {
-			closeWithErr(err)
-			return
-		}
-	}()
-
-	logLine("正在发送上传请求到 Pixhost...")
-	req, err := http.NewRequest(http.MethodPost, apiURL, pr)
+// uploadToPixhostDirectStream 保留手动转存使用的展示页回执。
+func uploadToPixhostDirectStream(ctx context.Context, imagePath string, apiURL string, logLine func(string, ...any)) (string, int, error) {
+	client := &http.Client{Timeout: 180 * time.Second}
+	urls, status, err := requestPixhostUpload(ctx, client, imagePath, apiURL, logLine)
 	if err != nil {
-		_ = pr.Close()
-		return "", 0, err
+		return "", status, err
+	}
+	if urls.Show == "" {
+		return "", status, errors.New("Pixhost 未返回 show_url")
+	}
+	logLine("直接上传成功！图片链接: %s", urls.Show)
+	return urls.Show, status, nil
+}
+
+// requestPixhostUpload 以 multipart 流发送单张截图，并在任务取消时中止请求。
+func requestPixhostUpload(ctx context.Context, client *http.Client, imagePath string, apiURL string, logLine func(string, ...any)) (pixhostUploadURLs, int, error) {
+	if err := ctx.Err(); err != nil {
+		return pixhostUploadURLs{}, 0, err
+	}
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	writer := multipart.NewWriter(pw)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, pr)
+	if err != nil {
+		_ = pw.Close()
+		return pixhostUploadURLs{}, 0, err
 	}
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36")
 
-	client := &http.Client{Timeout: 180 * time.Second}
+	go func() {
+		err := writePixhostMultipart(writer, imagePath)
+		_ = pw.CloseWithError(err)
+	}()
+
+	logLine("正在发送上传请求到 Pixhost...")
 	resp, err := client.Do(req)
 	if err != nil {
-		_ = pr.Close()
-		if writeErr != nil {
-			return "", 0, writeErr
-		}
-		return "", 0, err
+		return pixhostUploadURLs{}, 0, err
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	const maxResponse = 64 * 1024
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
-		return "", resp.StatusCode, err
+		return pixhostUploadURLs{}, resp.StatusCode, err
+	}
+	if len(respBody) > maxResponse {
+		return pixhostUploadURLs{}, resp.StatusCode, errors.New("Pixhost 上传回执过大")
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", resp.StatusCode, fmt.Errorf("Pixhost HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return pixhostUploadURLs{}, resp.StatusCode, fmt.Errorf("Pixhost HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 
 	parsed := map[string]any{}
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return "", resp.StatusCode, fmt.Errorf("Pixhost 响应解析失败: %w", err)
+		return pixhostUploadURLs{}, resp.StatusCode, fmt.Errorf("Pixhost 响应解析失败: %w", err)
 	}
-	showURL := strings.TrimSpace(toStringAny(parsed["show_url"], ""))
-	if showURL == "" {
-		if dataMap, ok := parsed["data"].(map[string]any); ok {
-			showURL = strings.TrimSpace(toStringAny(dataMap["show_url"], ""))
+	urls := readPixhostUploadURLs(parsed)
+	if data, _ := parsed["data"].(map[string]any); data != nil {
+		nested := readPixhostUploadURLs(data)
+		if urls.Show == "" {
+			urls.Show = nested.Show
+		}
+		if urls.Image == "" {
+			urls.Image = nested.Image
 		}
 	}
-	if showURL == "" {
-		return "", resp.StatusCode, fmt.Errorf("Pixhost 未返回 show_url")
+	return urls, resp.StatusCode, nil
+}
+
+// uploadScreenshot 保留手动截图的展示页转换流程，自动截图使用官方原图回执。
+func (decoder screenshotDecodeMode) uploadScreenshot(ctx context.Context, imagePath string, logLine func(string, ...any)) (string, error) {
+	if decoder == localOnlyScreenshotDecode {
+		return uploadExactPixhostScreenshot(ctx, imagePath, logLine)
+	}
+	show, err := uploadPixhostNarrative(ctx, imagePath, logLine)
+	if err != nil {
+		return "", err
+	}
+	if direct := PixhostShowToDirectURL(show); direct != "" {
+		if normalized := NormalizePixhostDirectHost(direct); normalized != "" {
+			return normalized, nil
+		}
+		return direct, nil
+	}
+	return strings.TrimSpace(show), nil
+}
+
+// uploadExactPixhostScreenshot 只访问 Pixhost 官方 HTTPS 接口和经校验的展示页。
+// 优先使用 API 返回的原图链接，禁止猜测 CDN 节点和跟随重定向。
+func uploadExactPixhostScreenshot(ctx context.Context, imagePath string, logLine func(string, ...any)) (string, error) {
+	client := &http.Client{
+		Timeout: 180 * time.Second,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	urls, _, err := requestPixhostUpload(ctx, client, imagePath, pixhostUploadEndpoint, logLine)
+	if err != nil {
+		return "", err
+	}
+	if urls.Image != "" {
+		if !validPixhostOriginalURL(urls.Image) {
+			return "", errors.New("Pixhost 回执的原图链接无效")
+		}
+		return urls.Image, nil
 	}
 
-	logLine("直接上传成功！图片链接: %s", showURL)
-	return showURL, resp.StatusCode, nil
+	show := parsePixhostScreenshotURL(urls.Show)
+	if show == nil || show.Host != "pixhost.to" || !rePixhostShowPath.MatchString(show.Path) {
+		return "", errors.New("Pixhost 回执的展示页无效")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, show.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("Pixhost 展示页读取失败: HTTP %d", resp.StatusCode)
+	}
+	const maxPage = 1024 * 1024
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPage+1))
+	if err != nil || len(body) > maxPage {
+		return "", errors.New("Pixhost 展示页无法读取")
+	}
+	page := string(body)
+	for _, pattern := range []*regexp.Regexp{rePixhostImageTag, rePixhostOgImage} {
+		for _, match := range pattern.FindAllStringSubmatch(page, -1) {
+			candidate := html.UnescapeString(match[1])
+			if validPixhostOriginalURL(candidate) {
+				return candidate, nil
+			}
+		}
+	}
+	return "", errors.New("Pixhost 展示页没有可核验的原图链接")
+}
+
+// parsePixhostScreenshotURL 只允许不带用户信息、端口、查询和编码路径的 HTTPS URL。
+func parsePixhostScreenshotURL(value string) *neturl.URL {
+	if strings.ContainsAny(value, "%#[]") {
+		return nil
+	}
+	parsed, err := neturl.Parse(value)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		parsed.Host != parsed.Hostname() || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
+		return nil
+	}
+	return parsed
+}
+
+// validPixhostOriginalURL 只接受来自 Pixhost 原图 CDN 的明确图片路径。
+func validPixhostOriginalURL(value string) bool {
+	u := parsePixhostScreenshotURL(value)
+	return u != nil && rePixhostOriginalHost.MatchString(u.Host) && rePixhostOriginalPath.MatchString(u.Path)
+}
+
+// writePixhostMultipart 读取一张已生成的截图并写入 Pixhost 接收的表单。
+func writePixhostMultipart(writer *multipart.Writer, imagePath string) error {
+	file, err := os.Open(imagePath)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	part, err := writer.CreateFormFile("img", filepath.Base(imagePath))
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(part, file); err != nil {
+		return err
+	}
+	if err := writer.WriteField("content_type", "0"); err != nil {
+		return err
+	}
+	return writer.Close()
 }
 
 func classifyPixhostUploadError(err error) string {

@@ -22,8 +22,8 @@ func TestCompletedMediaPathBounds(t *testing.T) {
 			if err := json.Unmarshal([]byte(tc.files), &files); err != nil {
 				t.Fatal(err)
 			}
-			got, err := completedMediaPath(files, "/nas/video", tc.content)
-			if got != tc.want || (tc.want == "") != (err != nil) {
+			got, size, err := completedMediaFile(files, "/nas/video", tc.content)
+			if got != tc.want || (tc.want == "") != (err != nil) || (tc.want != "" && size != 100) {
 				t.Fatalf("path=%q error=%v wanted %q", got, err, tc.want)
 			}
 		})

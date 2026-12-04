@@ -11,7 +11,6 @@ import (
 
 	"github.com/pt-nexus/server/internal/platform/logx"
 	"github.com/pt-nexus/server/internal/repository"
-	"github.com/pt-nexus/server/internal/service/downloaderclient"
 	processingmedia "github.com/pt-nexus/server/internal/service/processing/media"
 	processingpersist "github.com/pt-nexus/server/internal/service/processing/persist"
 	processingrepair "github.com/pt-nexus/server/internal/service/processing/repair"
@@ -24,8 +23,12 @@ const automationMediaRetryDelay = 2 * time.Minute
 
 var errAutomationMediaRestricted = errors.New("原生资料标记禁转或限制转载")
 
-type automationMediaClient interface {
+type automationMediaPathFinder interface {
 	CompletedMediaPath(hash, savePath, contentPath string) (string, error)
+}
+
+type automationMediaClient interface {
+	automationMediaPathFinder
 	CheckMediaPathByProxy(context.Context, string) (bool, error)
 	FetchMediaInfoByProxyContext(context.Context, string, string) (string, bool, error)
 	FetchScreenshotsByProxyContext(context.Context, string, string, *int) (string, error)
@@ -80,7 +83,7 @@ func (s *AutomationService) automationMediaDraft(task repository.AutomationTask,
 	return row, nil
 }
 
-// prepareAutomationMedia 先复用草稿和简介，再请飞牛补全缺项。
+// prepareAutomationMedia 先复用草稿和简介，再按下载器的连接方式补全缺项。
 // 只有来自同一完整下载、通过围栏并与草稿字段比较成功的回填可让自动任务继续。
 func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task repository.AutomationTask, snapshot automationSnapshot, downloader automationDownloader) error {
 	guard := func() error {
@@ -147,48 +150,27 @@ func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task rep
 		return nil
 	}
 
-	client, ok := downloader.(automationMediaClient)
-	if native, isNative := downloader.(downloaderclient.Downloader); isNative &&
-		(!native.UseProxy || !isPublishedEditPullHub(native.Host)) {
-		ok = false
-	}
-	if !ok {
-		return errors.New("等待配置飞牛 HTTPS 领单客户端")
-	}
-	mediaPath, err := checkAutomationMediaPath(downloader, client, task, guard)
-	if err != nil {
-		return err
-	}
-	remoteCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
+	mediaCtx, cancel := context.WithTimeout(ctx, 8*time.Minute)
 	defer cancel()
-	if err := guard(); err != nil {
-		return err
-	}
-	checkCtx, stopCheck := context.WithTimeout(remoteCtx, 30*time.Second)
-	available, err := client.CheckMediaPathByProxy(checkCtx, mediaPath)
-	stopCheck()
-	if err != nil || !available {
-		return errors.New("飞牛客户端尚无法读取该种子的完整视频")
-	}
-	recheck := func() error {
-		current, err := checkAutomationMediaPath(downloader, client, task, guard)
-		if err != nil {
+	mediaGuard := func() error {
+		if err := mediaCtx.Err(); err != nil {
 			return err
 		}
-		if current != mediaPath {
-			return errors.New("媒体回填前视频路径已变化，等待重新核对")
-		}
-		return nil
+		return guard()
+	}
+	source, err := s.openAutomationMedia(mediaCtx, downloader, task, mediaGuard)
+	if err != nil {
+		return err
 	}
 	if needReport {
 		if err := guard(); err != nil {
 			return err
 		}
-		reportText, bdmv, err := client.FetchMediaInfoByProxyContext(remoteCtx, mediaPath, path.Base(mediaPath))
-		if err != nil || bdmv || !validAutomationMediaReport(reportText, mediaPath) {
-			return errors.New("飞牛尚未返回属于此视频的有效 MediaInfo")
+		reportText, err := source.report(mediaCtx)
+		if err != nil {
+			return err
 		}
-		if err := recheck(); err != nil {
+		if err := source.recheck(); err != nil {
 			return err
 		}
 		if err := saveReport(sanitizeAutomationMediaReport(reportText), nil); err != nil {
@@ -199,15 +181,15 @@ func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task rep
 		if err := guard(); err != nil {
 			return err
 		}
-		raw, err := client.FetchScreenshotsByProxyContext(remoteCtx, mediaPath, path.Base(mediaPath), nil)
+		raw, err := source.screenshots(mediaCtx)
 		if err != nil {
-			return errors.New("飞牛客户端尚未完成截图或 Pixhost 上传")
+			return err
 		}
 		generated, err := automationPixhostScreenshots(raw)
 		if err != nil {
 			return err
 		}
-		if err := recheck(); err != nil {
+		if err := source.recheck(); err != nil {
 			return err
 		}
 		if err := save(repository.AutomationMediaUpdate{
@@ -216,28 +198,8 @@ func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task rep
 			return errors.New("回填截图前人工资料或任务已变化，保留原有选择")
 		}
 	}
-	logx.Infof("自动转种", "飞牛媒体资料已核实并补齐 task_id=%s", task.ID)
+	logx.Infof("自动转种", "媒体资料已核实并补齐 task_id=%s mode=%s", task.ID, source.mode())
 	return nil
-}
-
-// checkAutomationMediaPath 要求冻结的 qB 哈希、目录及文件清单一致，不允许读取共用目录。
-func checkAutomationMediaPath(downloader automationDownloader, client automationMediaClient, task repository.AutomationTask, guard func() error) (string, error) {
-	if err := guard(); err != nil {
-		return "", err
-	}
-	status, err := downloader.TorrentStatus(task.InfoHash)
-	if err != nil || !status.Found || !strings.EqualFold(status.Hash, task.InfoHash) ||
-		status.Progress != 1 || status.AmountLeft != 0 || !sameAutomationSavePath(status.SavePath, task.SavePath) {
-		return "", errors.New("下载器未确认原始种子已在冻结目录完整下载")
-	}
-	contentPath, err := preparedMediaPath(status)
-	if err != nil {
-		return "", err
-	}
-	if err := guard(); err != nil {
-		return "", err
-	}
-	return client.CompletedMediaPath(task.InfoHash, status.SavePath, contentPath)
 }
 
 func validAutomationMediaReport(report, mediaPath string) bool {
@@ -270,7 +232,7 @@ var automationPixhostShowPath = regexp.MustCompile(`(?i)^/show/[0-9]+/[a-z0-9_.-
 
 // automationPixhostScreenshots 保留客户端产生的真实 Pixhost 图片路径；展示页、缩略图和无效内容不能当正片截图。
 func automationPixhostScreenshots(raw string) (string, error) {
-	invalid := errors.New("飞牛未返回至少三张有效且不同的 Pixhost 截图")
+	invalid := errors.New("未取得至少三张有效且不同的 Pixhost 截图")
 	if len(raw) > 16<<10 {
 		return "", invalid
 	}

@@ -1,6 +1,7 @@
 package repair
 
 import (
+	"context"
 	"strings"
 
 	"github.com/pt-nexus/server/internal/platform/logx"
@@ -13,7 +14,7 @@ func getBestChineseSubtitleSID(ffprobePath string, videoPath string) int {
 		return 0
 	}
 
-	inspection, _, err := resolveScreenshotSubtitleSelection(ffprobePath, videoPath, 0, false)
+	inspection, _, err := manualScreenshotDecode.resolveScreenshotSubtitleSelection(context.Background(), ffprobePath, videoPath, 0, false)
 	if err != nil {
 		logx.PlainInfof("   ⚠️ 字幕分析失败: %v", err)
 		return 0

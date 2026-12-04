@@ -1,6 +1,7 @@
 package media
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,21 +29,32 @@ func PickMediaTarget(savePath string) (string, error) {
 // 失败场景：系统未安装相关工具、命令执行失败或输出为空。
 // 副作用：会调用外部命令。
 func ExtractMediaInfo(targetFile string) (string, error) {
-	if output, err := runCommandCaptureWithEnv("mediainfo", "PTNEXUS_MEDIAINFO_PATH", targetFile); err == nil && strings.TrimSpace(output) != "" {
-		return output, nil
-	}
-	if output, err := runCommandCaptureWithEnv("ffprobe", "PTNEXUS_FFPROBE_PATH", "-hide_banner", "-i", targetFile); err == nil && strings.TrimSpace(output) != "" {
-		return output, nil
-	}
-	return "", fmt.Errorf("无法提取媒体信息，请确认系统已安装 mediainfo 或 ffprobe")
+	return ExtractMediaInfoContext(context.Background(), targetFile)
 }
 
-func runCommandCaptureWithEnv(defaultName string, envKey string, args ...string) (string, error) {
+// ExtractMediaInfoContext 在可取消的任务内读取同一个文件的媒体报告。
+func ExtractMediaInfoContext(ctx context.Context, targetFile string) (string, error) {
+	if output, err := runCommandCaptureWithEnv(ctx, "mediainfo", "PTNEXUS_MEDIAINFO_PATH", targetFile); err == nil && strings.TrimSpace(output) != "" {
+		return output, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if output, err := runCommandCaptureWithEnv(ctx, "ffprobe", "PTNEXUS_FFPROBE_PATH", "-hide_banner", "-protocol_whitelist", "file,pipe", "-i", targetFile); err == nil && strings.TrimSpace(output) != "" {
+		return output, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("无法提取媒体信息，请确认系统已安装 mediainfo 或 ffprobe")
+}
+
+func runCommandCaptureWithEnv(ctx context.Context, defaultName string, envKey string, args ...string) (string, error) {
 	commandName, err := resolveCommandPath(defaultName, envKey)
 	if err != nil {
 		return "", err
 	}
-	return runCommandCapture(commandName, args...)
+	return runCommandCapture(ctx, commandName, args...)
 }
 
 func resolveCommandPath(defaultName string, envKey string) (string, error) {
@@ -63,8 +75,8 @@ func resolveCommandPath(defaultName string, envKey string) (string, error) {
 	return path, nil
 }
 
-func runCommandCapture(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+func runCommandCapture(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	output, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(output))
 	if err != nil {

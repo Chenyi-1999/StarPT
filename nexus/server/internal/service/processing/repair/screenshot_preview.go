@@ -1,6 +1,7 @@
 package repair
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -196,7 +197,7 @@ func GenerateScreenshotPreviewCandidates(input ScreenshotGenerateInput, previewC
 		return ScreenshotPreviewBundle{}, err
 	}
 
-	inspection, selectedCandidate, hasSelectedCandidate, err := resolveLocalSubtitleCandidate(ffprobePath, targetResult.TargetFile, selectedSubtitleSID)
+	inspection, selectedCandidate, hasSelectedCandidate, err := manualScreenshotDecode.resolveLocalSubtitleCandidate(context.Background(), ffprobePath, targetResult.TargetFile, selectedSubtitleSID)
 	if err != nil {
 		return ScreenshotPreviewBundle{}, err
 	}
@@ -397,7 +398,7 @@ func generateAndUploadScreenshotsWithPoints(input ScreenshotGenerateInput, selec
 	}
 
 	logx.PlainInfof("正在分析字幕流...")
-	inspection, selectedCandidate, hasSelectedCandidate, err := resolveLocalSubtitleCandidate(ffprobePath, targetResult.TargetFile, selectedSubtitleSID)
+	inspection, selectedCandidate, hasSelectedCandidate, err := manualScreenshotDecode.resolveLocalSubtitleCandidate(context.Background(), ffprobePath, targetResult.TargetFile, selectedSubtitleSID)
 	if err != nil {
 		return nil, err
 	}
@@ -500,7 +501,7 @@ func generateAndUploadScreenshotsWithPoints(input ScreenshotGenerateInput, selec
 		logx.PlainInfof("")
 		logx.PlainInfof("--- 处理第 %d/%d 张截图 (%s) ---", i+1, len(points), timeStr)
 
-		if err := captureRawPNGWithMPV(mpvPath, targetResult.TargetFile, point, rawPNG, subtitleSID); err != nil {
+		if err := manualScreenshotDecode.captureRawPNGWithMPV(context.Background(), mpvPath, targetResult.TargetFile, point, rawPNG, subtitleSID); err != nil {
 			logx.PlainInfof("❌ mpv 截图失败: %s", sanitizeCommandErrForLog(err))
 			continue
 		}
@@ -511,7 +512,7 @@ func generateAndUploadScreenshotsWithPoints(input ScreenshotGenerateInput, selec
 		progress.frameCaptured()
 
 		isHDR := false
-		if hdr, hdrErr := detectHDRFromPNG(ffprobePath, rawPNG); hdrErr == nil {
+		if hdr, hdrErr := manualScreenshotDecode.detectHDRFromPNG(context.Background(), ffprobePath, rawPNG); hdrErr == nil {
 			isHDR = hdr
 		} else {
 			logx.PlainInfof("   ⚠️ 检测 HDR 信息失败，假定为 SDR: %v", hdrErr)
@@ -526,7 +527,7 @@ func generateAndUploadScreenshotsWithPoints(input ScreenshotGenerateInput, selec
 		}
 
 		startCompress := time.Now()
-		if err := compressPNGWithFFmpeg(ffmpegPath, rawPNG, finalPNG, vfFilter); err != nil {
+		if err := manualScreenshotDecode.compressPNGWithFFmpeg(context.Background(), ffmpegPath, rawPNG, finalPNG, vfFilter); err != nil {
 			logx.PlainInfof("❌ ffmpeg 压缩失败: %s", sanitizeCommandErrForLog(err))
 			continue
 		}
@@ -630,7 +631,7 @@ func buildScreenshotPreviewPoints(
 	hasSelectedCandidate bool,
 	selectedCandidate subtitleStreamCandidate,
 ) ([]float64, error) {
-	duration, err := probeDurationSeconds(videoPath)
+	duration, err := manualScreenshotDecode.probeDurationSeconds(context.Background(), videoPath)
 	if err != nil || duration <= 0 {
 		return nil, fmt.Errorf("读取视频时长失败: %w", err)
 	}
@@ -657,7 +658,7 @@ func resolveFormalScreenshotPoints(
 	hasSelectedCandidate bool,
 	selectedCandidate subtitleStreamCandidate,
 ) ([]float64, error) {
-	duration, err := probeDurationSeconds(targetVideoFile)
+	duration, err := manualScreenshotDecode.probeDurationSeconds(context.Background(), targetVideoFile)
 	if err != nil || duration <= 0 {
 		return nil, fmt.Errorf("读取视频时长失败: %w", err)
 	}
@@ -692,9 +693,9 @@ func buildSmartPointsForSelectedSubtitle(
 		return nil
 	}
 	if hasSelectedCandidate {
-		return getSmartScreenshotPointsForSubtitle(ffprobePath, videoPath, want, selectedCandidate.SubtitleSID, true)
+		return manualScreenshotDecode.getSmartScreenshotPointsForSubtitle(context.Background(), ffprobePath, videoPath, want, selectedCandidate.SubtitleSID, true)
 	}
-	return getSmartScreenshotPointsForSubtitle(ffprobePath, videoPath, want, currentSubtitleSID, true)
+	return manualScreenshotDecode.getSmartScreenshotPointsForSubtitle(context.Background(), ffprobePath, videoPath, want, currentSubtitleSID, true)
 }
 
 func buildPreviewFallbackPoints(duration float64, count int) []float64 {
@@ -794,12 +795,12 @@ func capturePreviewJPEGWithFFmpeg(ffmpegPath, videoPath string, second float64, 
 
 func capturePreviewJPEGWithMPV(mpvPath, ffmpegPath, ffprobePath, videoPath string, second float64, outputPath string, subtitleSID int) error {
 	rawPNG := filepath.Join(filepath.Dir(outputPath), strings.TrimSuffix(filepath.Base(outputPath), filepath.Ext(outputPath))+"_raw.png")
-	if err := captureRawPNGWithMPV(mpvPath, videoPath, second, rawPNG, subtitleSID); err != nil {
+	if err := manualScreenshotDecode.captureRawPNGWithMPV(context.Background(), mpvPath, videoPath, second, rawPNG, subtitleSID); err != nil {
 		return err
 	}
 
 	isHDR := false
-	if hdr, err := detectHDRFromPNG(ffprobePath, rawPNG); err == nil {
+	if hdr, err := manualScreenshotDecode.detectHDRFromPNG(context.Background(), ffprobePath, rawPNG); err == nil {
 		isHDR = hdr
 	}
 	return compressPreviewJPEGFromPNG(ffmpegPath, rawPNG, outputPath, isHDR)
@@ -989,7 +990,7 @@ func markRecommendedPreviewCandidates(candidates []ScreenshotPreviewCandidate, w
 }
 
 func inspectLocalSubtitleStreams(ffprobePath, videoPath string) (localSubtitleInspection, error) {
-	inspection, _, err := resolveScreenshotSubtitleSelection(ffprobePath, videoPath, 0, false)
+	inspection, _, err := manualScreenshotDecode.resolveScreenshotSubtitleSelection(context.Background(), ffprobePath, videoPath, 0, false)
 	if err != nil {
 		return localSubtitleInspection{}, err
 	}
@@ -1000,8 +1001,8 @@ func inspectLocalSubtitleStreams(ffprobePath, videoPath string) (localSubtitleIn
 	}, nil
 }
 
-func resolveLocalSubtitleCandidate(ffprobePath, videoPath string, selectedSubtitleSID int) (localSubtitleInspection, subtitleStreamCandidate, bool, error) {
-	inspection, selectedStream, err := resolveScreenshotSubtitleSelection(ffprobePath, videoPath, selectedSubtitleSID, selectedSubtitleSID > 0)
+func (decoder screenshotDecodeMode) resolveLocalSubtitleCandidate(ctx context.Context, ffprobePath, videoPath string, selectedSubtitleSID int) (localSubtitleInspection, subtitleStreamCandidate, bool, error) {
+	inspection, selectedStream, err := decoder.resolveScreenshotSubtitleSelection(ctx, ffprobePath, videoPath, selectedSubtitleSID, selectedSubtitleSID > 0)
 	if err != nil {
 		return localSubtitleInspection{}, subtitleStreamCandidate{}, false, err
 	}

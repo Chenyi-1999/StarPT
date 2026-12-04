@@ -1,10 +1,10 @@
 package repair
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/rand"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,12 +36,8 @@ type subtitleEvent struct {
 	End   float64
 }
 
-// getSmartScreenshotPoints 复刻 Python 版 _get_smart_screenshot_points：优先基于字幕 packet 选点，失败回退由调用方处理。
-func getSmartScreenshotPoints(ffprobePath string, videoPath string, want int) []float64 {
-	return getSmartScreenshotPointsForSubtitle(ffprobePath, videoPath, want, 0, false)
-}
-
-func getSmartScreenshotPointsForSubtitle(ffprobePath string, videoPath string, want int, selectedSID int, hasSelected bool) []float64 {
+// getSmartScreenshotPointsForSubtitle 优先从字幕事件选点，探测失败时由调用方使用等间隔时间点。
+func (decoder screenshotDecodeMode) getSmartScreenshotPointsForSubtitle(ctx context.Context, ffprobePath string, videoPath string, want int, selectedSID int, hasSelected bool) []float64 {
 	logx.PlainInfof("")
 	logx.PlainInfof("--- 开始智能截图时间点分析 (快速扫描模式) ---")
 	if strings.TrimSpace(ffprobePath) == "" {
@@ -49,14 +45,14 @@ func getSmartScreenshotPointsForSubtitle(ffprobePath string, videoPath string, w
 		return nil
 	}
 
-	duration, err := probeDurationSeconds(videoPath)
+	duration, err := decoder.probeDurationSeconds(ctx, videoPath)
 	if err != nil || duration <= 0 {
 		logx.PlainWarnf("错误：使用 ffprobe 获取视频时长失败。%v", err)
 		return nil
 	}
 	logx.PlainInfof("视频总时长: %.2f 秒", duration)
 
-	inspection, chosenStream, err := resolveScreenshotSubtitleSelection(ffprobePath, videoPath, selectedSID, hasSelected)
+	inspection, chosenStream, err := decoder.resolveScreenshotSubtitleSelection(ctx, ffprobePath, videoPath, selectedSID, hasSelected)
 	if err != nil {
 		logx.PlainWarnf("探测字幕流失败: %v", err)
 		return nil
@@ -82,7 +78,8 @@ func getSmartScreenshotPointsForSubtitle(ffprobePath string, videoPath string, w
 		logx.PlainInfof("   ✅ 找到最优字幕流 (格式: %s)，流索引: %d", strings.ToUpper(chosenStream.CodecName), chosenStream.StreamIndex)
 	}
 
-	events := extractSubtitleEventsByReadIntervals(
+	events := decoder.extractSubtitleEventsByReadIntervals(
+		ctx,
 		ffprobePath,
 		videoPath,
 		duration,
@@ -135,7 +132,7 @@ func getSmartScreenshotPointsForSubtitle(ffprobePath string, videoPath string, w
 	return points
 }
 
-func extractSubtitleEventsByReadIntervals(ffprobePath, videoPath string, duration float64, streamIndex int, streamOrdinal int, codec string) []subtitleEvent {
+func (decoder screenshotDecodeMode) extractSubtitleEventsByReadIntervals(ctx context.Context, ffprobePath, videoPath string, duration float64, streamIndex int, streamOrdinal int, codec string) []subtitleEvent {
 	probePoints := []float64{0.2, 0.4, 0.6, 0.8}
 	probeDuration := 60.0
 
@@ -154,7 +151,7 @@ func extractSubtitleEventsByReadIntervals(ffprobePath, videoPath string, duratio
 	streamSpecs := []string{strconv.Itoa(streamIndex), fmt.Sprintf("s:%d", streamOrdinal)}
 	var lastErr error
 	for _, spec := range streamSpecs {
-		cmd := exec.Command(
+		cmd := decoder.ffCommand(ctx,
 			ffprobePath,
 			"-v", "quiet",
 			"-read_intervals", readIntervalsArg,
