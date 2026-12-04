@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -163,27 +164,91 @@ func (r *AutomationRepository) PrepareBatchTask(task AutomationTask, now time.Ti
 	return nil
 }
 
-// ResumeBatchRun 在没有可继续推进的本批任务时将同一持久扫描重新排队。
-// 待人工复查的任务继续占用其名额，其他空闲名额可以进入下一批。
-func (r *AutomationRepository) ResumeBatchRun(run AutomationRun, now time.Time) (bool, error) {
-	if run.ID == "" || run.Status != "batch_active" {
+// ResumeBatchRun 在本批结算后登记一次续批时间，并在截止时重新排队。
+// 待人工复查的任务继续占用其名额，不改变既有的批次结算条件。
+func (r *AutomationRepository) ResumeBatchRun(run AutomationRun, now time.Time, interval time.Duration) (bool, error) {
+	if run.ID == "" || run.Status != "batch_active" || interval < 0 {
 		return false, ErrAutomationFence
 	}
+	expired := run.Month != automationShanghaiMonth(now)
+	if run.NextBatchAt > now.UnixMilli() && !expired {
+		return false, nil
+	}
 	values := map[string]any{
-		"status": "queued", "finished_at": 0, "lease_token": "", "lease_until": 0,
+		"status": "queued", "finished_at": 0, "lease_token": "", "lease_until": 0, "next_batch_at": 0,
 		"message": "上一批已处理，等待扫描剩余候选",
 	}
-	if !run.Execute {
+	requeue := run.Execute && !expired
+	if run.Execute && run.NextBatchAt == 0 && interval > 0 {
+		next := now.Add(interval)
+		if run.Month == automationShanghaiMonth(next) && !expired {
+			requeue = false
+			values["status"], values["next_batch_at"] = "batch_active", next.UnixMilli()
+			values["message"] = "上一批已处理，等待批次间隔"
+		} else {
+			expired, requeue = true, false
+		}
+	}
+	if !run.Execute || expired {
 		values["status"] = "completed"
 		values["finished_at"] = now.UnixMilli()
 		values["message"] = "批次任务已处理"
+		if expired {
+			values["message"] = "本月计划已结束"
+		}
 	}
-	active := r.db.Model(&AutomationTask{}).Select("id").
-		Where("run_id = ? AND batch_check = ? AND state IN ?", run.ID, true, automationBatchActiveStates).
+	queued := false
+	advance := func(db *gorm.DB) error {
+		res := db.Model(&AutomationRun{}).
+			Where("id = ? AND month = ? AND status = ? AND execute = ? AND lease_until <= ? AND next_batch_at = ? AND COALESCE(selected, 0) = ?",
+				run.ID, run.Month, "batch_active", run.Execute, now.UnixMilli(), run.NextBatchAt, run.Selected).
+			Where("NOT EXISTS (?) AND EXISTS (?)", automationBatchOutstanding(db), automationPluginEnabledQuery(db)).
+			Updates(values)
+		queued = requeue && res.RowsAffected == 1
+		return res.Error
+	}
+	if !run.Execute {
+		err := advance(r.db)
+		return queued && err == nil, err
+	}
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		// 与保存规则的写入串行化。暂停期间保留截止时间，恢复时可继续领取。
+		var settings AutomationSettingsRecord
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&settings, 1).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var flags struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err = json.Unmarshal([]byte(settings.JSON), &flags); err != nil || !flags.Enabled {
+			return err
+		}
+		return advance(tx)
+	})
+	return queued && err == nil, err
+}
+
+// automationBatchOutstanding 保持续扫与任务交接共用的批次完成判定。
+func automationBatchOutstanding(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true}).Model(&AutomationTask{}).Select("id").
+		Where("automation_tasks.run_id = automation_runs.id AND batch_check = ? AND state IN ?", true, automationBatchActiveStates).
 		Where("(state <> ? OR duplicate_cleanup_attempted IS NULL OR duplicate_cleanup_attempted = ?)", AutomationStateDuplicateCleanup, false)
-	res := r.db.Model(&AutomationRun{}).
-		Where("id = ? AND month = ? AND status = ? AND execute = ? AND lease_until <= ?", run.ID, run.Month, "batch_active", run.Execute, now.UnixMilli()).
-		Where("NOT EXISTS (?) AND EXISTS (?)", active, automationPluginEnabledQuery(r.db)).
-		Updates(values)
-	return run.Execute && res.RowsAffected == 1, res.Error
+}
+
+// NextBatchWakeAt 返回下一项可推进的批次截止时间。已经尝试的截止时间不促成忙轮询。
+func (r *AutomationRepository) NextBatchWakeAt(now, triedThrough time.Time) (int64, error) {
+	var deadlines []int64
+	err := r.db.Model(&AutomationRun{}).
+		Where("status = ? AND execute = ? AND lease_until <= ? AND next_batch_at > ?",
+			"batch_active", true, now.UnixMilli(), max(0, triedThrough.UnixMilli())).
+		Where("NOT EXISTS (?) AND EXISTS (?)", automationBatchOutstanding(r.db), automationPluginEnabledQuery(r.db)).
+		Order("next_batch_at ASC").Limit(1).Pluck("next_batch_at", &deadlines).Error
+	if err != nil || len(deadlines) == 0 {
+		return 0, err
+	}
+	return deadlines[0], nil
 }

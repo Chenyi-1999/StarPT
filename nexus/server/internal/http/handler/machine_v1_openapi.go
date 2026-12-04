@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 )
 
 // OpenAPI 只列出独立机器 API，逐项说明请求体、幂等键和认证范围。
@@ -111,6 +112,7 @@ func machineRulesSchema() map[string]any {
 	props["schedule_day"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 28}
 	props["monthly_limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 100}
 	props["batch_size"] = map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 20}
+	props["batch_interval_seconds"] = map[string]any{"type": "integer", "minimum": 0, "maximum": policy.MaxBatchIntervalSeconds, "default": 0, "description": "Wait after a ZmPT batch settles before scanning the next batch in the same run. A value of 0 adds no delay."}
 	props["duplicate_action"] = map[string]any{"type": "string", "enum": []string{"keep", "move", "delete"}, "default": "keep", "description": "For ZmPT downloads confirmed as duplicates by IYUU. Delete removes the qB task and keeps its files."}
 	props["duplicate_directory"] = map[string]any{"type": "string", "description": "Absolute path on the downloader required for the move action."}
 	for _, key := range []string{"min_seeders", "min_leechers"} {

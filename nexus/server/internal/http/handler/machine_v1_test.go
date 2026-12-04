@@ -167,6 +167,12 @@ func TestMachineOpenAPIOnlyDocumentsMachineSurface(t *testing.T) {
 	if _, ok := paths["/api/v1/connection"]; !ok {
 		t.Fatal("connection route undocumented")
 	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	rules := schemas["Rules"].(map[string]any)["properties"].(map[string]any)
+	interval, ok := rules["batch_interval_seconds"].(map[string]any)
+	if !ok || interval["type"] != "integer" || interval["minimum"] != 0 || interval["maximum"] != 2147483647 || interval["default"] != 0 {
+		t.Fatalf("batch interval schema is missing or inconsistent: %+v", interval)
+	}
 	operationIDs := map[string]string{}
 	for path, raw := range paths {
 		if !strings.HasPrefix(path, "/api/v1/") {

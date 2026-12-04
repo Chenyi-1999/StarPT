@@ -8,6 +8,26 @@ import (
 	"time"
 )
 
+func TestBatchIntervalSettingsCompatibility(t *testing.T) {
+	settings, err := DecodeSettings(`{"batch_size":3}`)
+	if err != nil || settings.BatchIntervalSeconds != 0 {
+		t.Fatalf("older settings should be immediate: %+v, %v", settings, err)
+	}
+	updated, err := MergeSettings(settings, map[string]any{"batch_interval_seconds": 7})
+	if err != nil || updated.BatchIntervalSeconds != 7 {
+		t.Fatalf("could not save delay: %+v, %v", updated, err)
+	}
+	for _, value := range []any{-1, 1.5, "3", nil, int64(MaxBatchIntervalSeconds) + 1} {
+		if _, err := MergeSettings(updated, map[string]any{"batch_interval_seconds": value}); err == nil {
+			t.Errorf("invalid interval accepted: %#v", value)
+		}
+	}
+	zero, err := MergeSettings(updated, map[string]any{"batch_interval_seconds": 0})
+	if err != nil || zero.BatchIntervalSeconds != 0 {
+		t.Fatalf("zero should remove the delay: %+v, %v", zero, err)
+	}
+}
+
 func TestDefaultsDisabledAndShanghaiMonthlySchedule(t *testing.T) {
 	s := Defaults()
 	if s.Enabled || s.AutoPublish || s.ScheduleEnabled {

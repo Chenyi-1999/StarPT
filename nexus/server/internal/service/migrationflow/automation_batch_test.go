@@ -41,7 +41,7 @@ func TestZmptExplicitRunWorksWithoutIYUU(t *testing.T) {
 	if err := db.Create(&profile).Error; err != nil {
 		t.Fatal(err)
 	}
-	settings := map[string]any{"downloader_id": "qb-fixture", "save_path": "/fixture", "batch_size": 2}
+	settings := map[string]any{"downloader_id": "qb-fixture", "save_path": "/fixture", "batch_size": 2, "batch_interval_seconds": 5}
 	if result, status := s.UpdateSettings(settings); status != 200 {
 		t.Fatalf("could not configure fixture: %d %+v", status, result)
 	}
@@ -60,8 +60,57 @@ func TestZmptExplicitRunWorksWithoutIYUU(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !usesAutomationBatches(snapshot.Route) || snapshot.Route.Settings.BatchSize != 2 ||
+		snapshot.Route.Settings.BatchIntervalSeconds != 5 || run.NextBatchAt != 0 ||
 		len(snapshot.SelectedIDs) != 1 || snapshot.SelectedIDs[0] != "17" || d.calls != 0 || d.adds != 0 {
 		t.Fatalf("expected frozen selection and batch size with no qB runtime changes: %+v", snapshot)
+	}
+}
+
+// TestAutomationBatchTimerWakesAtSecondResolution 确认短间隔不会被常规 30 秒轮询吞掉。
+func TestAutomationBatchTimerWakesAtSecondResolution(t *testing.T) {
+	s, _ := automationFixture(t)
+	now := time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	if err := s.repo.SaveSettings(`{"enabled":true,"downloader_id":"qb-fixture","save_path":"/fixture"}`, false, now); err != nil {
+		t.Fatal(err)
+	}
+	run := repository.AutomationRun{ID: "wake-early", Month: policy.Month(now), Execute: true, Status: "batch_active", NextBatchAt: now.Add(3 * time.Second).UnixMilli()}
+	if err := s.repo.CreateRun(&run); err != nil {
+		t.Fatal(err)
+	}
+	if delay := s.automationTickDelay(time.Time{}); delay != 3*time.Second {
+		t.Fatalf("scheduled after %v instead of the stored 3-second deadline", delay)
+	}
+	now = now.Add(3 * time.Second)
+	if delay := s.automationTickDelay(time.Time{}); delay != 0 {
+		t.Fatalf("restart with overdue batch waited %v", delay)
+	}
+	if delay := s.automationTickDelay(now); delay != automationPollInterval {
+		t.Fatalf("non-progressing deadline caused repeated immediate ticks: %v", delay)
+	}
+}
+
+// TestAutomationZeroIntervalRequestsImmediateContinuation 确认零间隔续批会立即通知调度循环。
+func TestAutomationZeroIntervalRequestsImmediateContinuation(t *testing.T) {
+	s, _ := automationFixture(t)
+	now := time.Date(2026, 12, 4, 2, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	if err := s.repo.SaveSettings(`{"enabled":true,"downloader_id":"qb-fixture","save_path":"/fixture"}`, false, now); err != nil {
+		t.Fatal(err)
+	}
+	run := repository.AutomationRun{
+		ID: "zero-interval", Month: policy.Month(now), Execute: true, Status: "batch_active",
+		Snapshot: `{"route":{"settings":{"batch_size":20},"source":{"base_url":"https://zmpt.cc"}}}`,
+	}
+	if err := s.repo.CreateRun(&run); err != nil {
+		t.Fatal(err)
+	}
+	if !s.processAutomationBatches(context.Background(), policy.Settings{Enabled: true}) {
+		t.Fatal("zero interval did not request an immediate worker tick")
+	}
+	rows, err := s.repo.PendingRuns()
+	if err != nil || len(rows) != 1 || rows[0].ID != run.ID || rows[0].NextBatchAt != 0 {
+		t.Fatalf("zero interval did not requeue directly: %+v, %v", rows, err)
 	}
 }
 

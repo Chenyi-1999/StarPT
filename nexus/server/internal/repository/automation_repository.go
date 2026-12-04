@@ -46,6 +46,7 @@ type AutomationRun struct {
 	Message        string  `json:"message"`
 	CreatedAt      int64   `json:"created_at"`
 	FinishedAt     int64   `json:"finished_at"`
+	NextBatchAt    int64   `json:"next_batch_at,omitempty" gorm:"index;not null;default:0"`
 	Selected       int     `json:"selected"`
 	CandidatesJSON string  `json:"-" gorm:"type:text"`
 	Execute        bool    `json:"execute"`

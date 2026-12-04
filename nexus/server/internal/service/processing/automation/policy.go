@@ -12,6 +12,9 @@ import (
 
 const GiB int64 = 1024 * 1024 * 1024
 
+// MaxBatchIntervalSeconds 将等待时间保持在各平台可表示的整数秒范围内。
+const MaxBatchIntervalSeconds = math.MaxInt32
+
 // Settings 定义安全默认值。全局执行与自动发布开关相互独立。
 type Settings struct {
 	Enabled              bool    `json:"enabled"`
@@ -22,6 +25,7 @@ type Settings struct {
 	Timezone             string  `json:"timezone"`
 	MonthlyLimit         int     `json:"monthly_limit"`
 	BatchSize            int     `json:"batch_size"`
+	BatchIntervalSeconds int     `json:"batch_interval_seconds"`
 	DuplicateAction      string  `json:"duplicate_action"`
 	DuplicateDirectory   string  `json:"duplicate_directory"`
 	MinSizeGiB           float64 `json:"min_size_gib"`
@@ -111,6 +115,9 @@ func MergeSettings(current Settings, patch map[string]any) (Settings, error) {
 		if _, ok := all[key]; !ok {
 			return current, errors.New("未知自动化设置字段: " + key)
 		}
+		if key == "batch_interval_seconds" && val == nil {
+			return current, errors.New("批次间隔需填写非负整数秒")
+		}
 		all[key] = val
 	}
 	if _, legacy := patch["target_site"]; legacy {
@@ -154,6 +161,9 @@ func Validate(s Settings) error {
 	}
 	if s.BatchSize < 1 || s.BatchSize > 100 {
 		return errors.New("每批种子数量需为 1–100")
+	}
+	if s.BatchIntervalSeconds < 0 || s.BatchIntervalSeconds > MaxBatchIntervalSeconds {
+		return errors.New("批次间隔需为 0–2147483647 秒")
 	}
 	switch s.DuplicateAction {
 	case "keep", "delete":

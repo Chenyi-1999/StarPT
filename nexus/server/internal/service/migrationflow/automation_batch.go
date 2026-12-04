@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/pt-nexus/server/internal/repository"
 	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
@@ -18,17 +19,21 @@ func usesAutomationBatches(snapshot automationSnapshot) bool {
 }
 
 // processAutomationBatches 在本批下载结束后准备媒体，已结算的批次再续扫。
-func (s *AutomationService) processAutomationBatches(ctx context.Context, current policy.Settings) {
+func (s *AutomationService) processAutomationBatches(ctx context.Context, current policy.Settings) (requeued bool) {
 	runs, err := s.repo.BatchRuns()
 	if err != nil {
-		return
+		return false
 	}
 	for _, run := range runs {
 		if ctx.Err() != nil || s.requirePluginEnabled(ctx) != nil {
-			return
+			return requeued
 		}
 		var snapshot automationRunSnapshot
 		if json.Unmarshal([]byte(run.Snapshot), &snapshot) != nil || !usesAutomationBatches(snapshot.Route) {
+			continue
+		}
+		interval := snapshot.Route.Settings.BatchIntervalSeconds
+		if interval < 0 || interval > policy.MaxBatchIntervalSeconds {
 			continue
 		}
 		tasks, err := s.repo.WaitingBatchTasks(run.ID, s.now())
@@ -39,9 +44,11 @@ func (s *AutomationService) processAutomationBatches(ctx context.Context, curren
 			s.prepareDownloadedBatch(ctx, tasks)
 		}
 		if current.Enabled {
-			_, _ = s.repo.ResumeBatchRun(run, s.now())
+			opened, _ := s.repo.ResumeBatchRun(run, s.now(), time.Duration(interval)*time.Second)
+			requeued = requeued || opened
 		}
 	}
+	return requeued
 }
 
 // prepareDownloadedBatch 恢复既有等待任务，重新确认源下载，交给常规媒体准备和发布保护。

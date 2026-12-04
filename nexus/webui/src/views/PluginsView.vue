@@ -106,7 +106,12 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="star-plugins" aria-labelledby="plugins-heading" :aria-busy="Boolean(loading)">
+  <section
+    class="star-plugins"
+    :class="{ 'star-plugins--automation': current?.id === 'automation' }"
+    aria-labelledby="plugins-heading"
+    :aria-busy="Boolean(loading)"
+  >
     <header class="plugin-heading">
       <div>
         <h1 id="plugins-heading">插件</h1>
@@ -264,6 +269,10 @@ onMounted(() => {
   color: var(--star-ink, #f4f3fb);
   overflow-y: auto;
   scrollbar-gutter: stable;
+}
+
+.star-plugins--automation {
+  max-width: 1520px;
 }
 
 .plugin-heading,

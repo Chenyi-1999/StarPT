@@ -592,34 +592,63 @@ func (s *AutomationService) validateFrozenContext(ctx context.Context, snapshot 
 	return nil
 }
 
-// Start 启动可关闭的低频轮询，首装关闭时不会访问站点或下载器。
+const automationPollInterval = 30 * time.Second
+
+// Start 保持低频轮询，并在持久化的续批截止时间精确唤醒。
+// 首装关闭时不会访问站点或下载器。
 func (s *AutomationService) Start() {
 	s.start.Do(func() {
 		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
-			for range ticker.C {
+			timer := time.NewTimer(s.automationTickDelay(time.Time{}))
+			defer timer.Stop()
+			for range timer.C {
+				started := s.now()
 				ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
-				s.Tick(ctx)
+				requeued := s.tick(ctx)
 				cancel()
+				if requeued {
+					// 下一遍直接领取刚重入队的扫描，包括没有间隔的批次。
+					timer.Reset(0)
+				} else {
+					timer.Reset(s.automationTickDelay(started))
+				}
 			}
 		}()
 	})
 }
 
+// automationTickDelay 计算下次轮询时间。已尝试而未推进的截止时间回归常规轮询。
+func (s *AutomationService) automationTickDelay(triedThrough time.Time) time.Duration {
+	settings, err := s.settings(s.repo)
+	if err != nil || !settings.Enabled {
+		return automationPollInterval
+	}
+	now := s.now()
+	wake, err := s.repo.NextBatchWakeAt(now, triedThrough)
+	if err != nil || wake == 0 {
+		return automationPollInterval
+	}
+	return min(automationPollInterval, max(0, time.UnixMilli(wake).Sub(now)))
+}
+
 // Tick 领取有租约的真实任务；多次调用由互斥及数据库比较交换防止重叠。
 func (s *AutomationService) Tick(ctx context.Context) {
+	s.tick(ctx)
+}
+
+// tick 返回本轮是否重新排队了已结算的批次。
+func (s *AutomationService) tick(ctx context.Context) bool {
 	if !s.mu.TryLock() {
-		return
+		return false
 	}
 	defer s.mu.Unlock()
 	v, err := s.settings(s.repo)
 	if err != nil {
-		return
+		return false
 	}
 	enabled, err := s.PluginEnabled(ctx)
 	if err != nil {
-		return
+		return false
 	}
 	if enabled && policy.Due(s.now(), v) {
 		_, _ = s.run(ctx, map[string]any{}, true)
@@ -627,11 +656,11 @@ func (s *AutomationService) Tick(ctx context.Context) {
 	s.processRuns(ctx, v)
 	rows, err := s.repo.WorkTasks()
 	if err != nil {
-		return
+		return false
 	}
 	for _, task := range rows {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
 		_ = s.repo.TouchPoll(task.ID, s.now())
 		if task.State == "published" || task.State == "seeding" || task.State == "reconciling" {
@@ -667,9 +696,12 @@ func (s *AutomationService) Tick(ctx context.Context) {
 		if v.Enabled {
 			s.processDuplicateSourceCleanups(ctx)
 		}
-		s.processAutomationBatches(ctx, v)
+		if s.processAutomationBatches(ctx, v) {
+			return true
+		}
 		s.processAutomationSourceTags(ctx)
 	}
+	return false
 }
 func (s *AutomationService) failTask(task repository.AutomationTask, message string, review bool) {
 	state := "failed"
