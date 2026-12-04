@@ -92,44 +92,35 @@ func extractBasicInfoInlineValues(pageHTML string, siteCode string) map[string]s
 		return values
 	}
 
-	text := strings.TrimSpace(extractVisibleText(cell))
-	if text == "" {
-		return values
-	}
-
-	labels := collectBasicInfoInlineLabels(siteCode)
-	if len(labels) == 0 {
-		return values
-	}
-
-	pattern := buildBasicInfoInlinePattern(labels)
-	if pattern == nil {
-		return values
-	}
-
-	matchIndexes := pattern.FindAllStringSubmatchIndex(text, -1)
-	for i, idx := range matchIndexes {
-		if len(idx) < 4 {
-			continue
+	visitBasicInfoInlineValues(extractVisibleText(cell), siteCode, func(label, value string) {
+		if _, exists := values[label]; !exists {
+			values[label] = value
 		}
-
-		label := normalizeDetailFieldLabel(text[idx[2]:idx[3]])
-		valueStart := idx[1]
-		valueEnd := len(text)
-		if i+1 < len(matchIndexes) && len(matchIndexes[i+1]) >= 1 {
-			valueEnd = matchIndexes[i+1][0]
-		}
-		value := strings.TrimSpace(text[valueStart:valueEnd])
-		if label == "" || value == "" {
-			continue
-		}
-		if _, exists := values[label]; exists {
-			continue
-		}
-		values[label] = value
-	}
-
+	})
 	return values
+}
+
+// visitBasicInfoInlineValues 按原有字段边界读取基本信息，保留所有重复字段供调用方处理。
+func visitBasicInfoInlineValues(text, siteCode string, visit func(string, string), separators ...string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	pattern := buildBasicInfoInlinePattern(append(collectBasicInfoInlineLabels(siteCode), separators...))
+	if pattern == nil {
+		return
+	}
+	matches := pattern.FindAllStringSubmatchIndex(text, -1)
+	for i, idx := range matches {
+		label := normalizeDetailFieldLabel(text[idx[2]:idx[3]])
+		valueEnd := len(text)
+		if i+1 < len(matches) {
+			valueEnd = matches[i+1][0]
+		}
+		value := strings.TrimSpace(text[idx[1]:valueEnd])
+		if label != "" && value != "" {
+			visit(label, value)
+		}
+	}
 }
 
 func buildBasicInfoInlinePattern(labels []string) *regexp.Regexp {

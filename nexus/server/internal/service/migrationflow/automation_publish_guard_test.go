@@ -88,7 +88,7 @@ func TestAutomationQueueRechecksOfficialAndTargetAfterOwnDownload(t *testing.T) 
 				case req.URL.Host == "target.example.com":
 					body = scenario.target
 				case req.URL.Path == "/details.php":
-					body = "<h1>" + scenario.title + `</h1><span class="tag">已下载</span><div id="kdescr">description</div><table>基本信息 做种者: 5 下载者: 2</table><a href="/download.php?id=1">download</a>`
+					body = "<h1>" + scenario.title + `</h1><span class="tag">已下载</span><div id="kdescr">description</div><table><tr><td class="rowhead">基本信息</td><td>大小：1 GiB 类型: 电影 / Movies 视频类: WEB-DL 做种者: 5 下载者: 2</td></tr></table><a href="/download.php?id=1">download</a>`
 				case req.URL.Path == "/download.php":
 					body = string(raw)
 				}

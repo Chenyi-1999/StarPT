@@ -80,6 +80,9 @@ func (s *AutomationService) automationMediaDraft(task repository.AutomationTask,
 	if len(processingtagging.DetectRestrictedTags(processingpersist.ParseStringArray(row["tags"]))) > 0 {
 		return nil, errAutomationMediaRestricted
 	}
+	if err := automationStoredMediaCategory(row); err != nil {
+		return nil, err
+	}
 	return row, nil
 }
 

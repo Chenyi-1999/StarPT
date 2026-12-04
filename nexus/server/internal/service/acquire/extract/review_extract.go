@@ -973,13 +973,15 @@ func nextSiblingElement(node *xhtml.Node, tag string) *xhtml.Node {
 }
 
 func extractVisibleText(node *xhtml.Node) string {
-	if node == nil {
-		return ""
-	}
+	return extractVisibleTextIgnoring(node, nil)
+}
+
+// extractVisibleTextIgnoring 拼接可见文本，遇到调用方排除的节点时同时跳过其整个子树。
+func extractVisibleTextIgnoring(node *xhtml.Node, ignore func(*xhtml.Node) bool) string {
 	var builder strings.Builder
 	var walk func(n *xhtml.Node)
 	walk = func(n *xhtml.Node) {
-		if n == nil {
+		if n == nil || (ignore != nil && ignore(n)) {
 			return
 		}
 		switch n.Type {

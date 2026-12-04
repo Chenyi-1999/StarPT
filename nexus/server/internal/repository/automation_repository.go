@@ -21,6 +21,8 @@ const (
 	AutomationStateWaitingMedia = "waiting_media"
 	// AutomationStateWaitingTarget 等待重新核对未知的目标站结果，尚未上传。
 	AutomationStateWaitingTarget = "waiting_target"
+	// AutomationStateSkippedMedia 表示自动化规则已排除该资源，保留原下载。
+	AutomationStateSkippedMedia = "skipped_media"
 	// AutomationStateAlreadyExists 表示已确认目标站有对应种子，不会再上传。
 	AutomationStateAlreadyExists = "already_exists"
 	// AutomationStateWaitingBatch 等待同批需要处理的源种完成下载。
@@ -553,7 +555,7 @@ func (r *AutomationRepository) Cancel(id string, now time.Time) error {
 		if row.PublishAttempted || row.State == "succeeded" {
 			return errors.New("发布已尝试，必须先核对结果")
 		}
-		if row.State == AutomationStateAlreadyExists || row.DuplicateCleanupAttempted {
+		if row.State == AutomationStateAlreadyExists || row.State == AutomationStateSkippedMedia || row.DuplicateCleanupAttempted {
 			return ErrAutomationFence
 		}
 		if row.State == "cancelled" {
@@ -796,6 +798,11 @@ func (r *AutomationRepository) ResolveTargetBeforePublish(queueID int64, state s
 	default:
 		return ErrAutomationFence
 	}
+}
+
+// ResolveMediaSkipBeforePublish 在原队列上记录影视规则排除，关闭尚未上传的队列。
+func (r *AutomationRepository) ResolveMediaSkipBeforePublish(queueID int64, message string, now time.Time) error {
+	return r.finishPublishQueue(queueID, false, AutomationStateSkippedMedia, PublishQueueStatusFailed, message, "", "", now)
 }
 
 // finishPublishQueue 使用任务状态、尝试标记及运行中的自动队列共同围栏保存结果。

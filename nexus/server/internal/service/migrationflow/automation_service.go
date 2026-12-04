@@ -455,6 +455,21 @@ func (s *AutomationService) listReviewTasks(ctx context.Context, preview bool) (
 
 // ListTasksContext 在机器事务中读取真实任务和用量，不产生外部操作。
 func (s *AutomationService) ListTasksContext(ctx context.Context) (map[string]any, int) {
+	return s.listTasksContext(ctx, false)
+}
+
+// ListWebTasks 为管理页下载任务追加已校验的源站详情地址。
+func (s *AutomationService) ListWebTasks(ctx context.Context) (map[string]any, int) {
+	return s.listTasksContext(ctx, true)
+}
+
+// automationTaskView 为管理页面附加源站详情入口，不改变机器接口的 AutomationTask JSON。
+type automationTaskView struct {
+	repository.AutomationTask
+	SourceDetailURL string `json:"source_detail_url,omitempty"`
+}
+
+func (s *AutomationService) listTasksContext(ctx context.Context, presentSourceLinks bool) (map[string]any, int) {
 	repo := s.repo.WithContext(ctx)
 	rows, err := repo.Tasks()
 	if err != nil {
@@ -464,7 +479,10 @@ func (s *AutomationService) ListTasksContext(ctx context.Context) (map[string]an
 	if err != nil {
 		return automationError(errors.New("读取配额失败"), 500)
 	}
-	return map[string]any{"success": true, "tasks": rows, "quota": q}, 200
+	if !presentSourceLinks {
+		return map[string]any{"success": true, "tasks": rows, "quota": q}, 200
+	}
+	return map[string]any{"success": true, "tasks": s.presentAutomationTaskViews(ctx, rows), "quota": q}, 200
 }
 
 // ListRuns 返回持久运行记录。

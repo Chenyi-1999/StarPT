@@ -22,6 +22,7 @@ type automationPreviewCandidate struct {
 	ID                   string   `json:"id"`
 	Title                string   `json:"title"`
 	DetailURL            string   `json:"detail_url,omitempty"`
+	SourceCategory       string   `json:"source_category,omitempty"`
 	Size                 int64    `json:"size"`
 	Seeders              int      `json:"seeders"`
 	Leechers             int      `json:"leechers"`
@@ -79,6 +80,16 @@ func (s *AutomationService) LatestWebPreview(ctx context.Context) (map[string]an
 	if err := json.Unmarshal([]byte(row.JSON), &snapshot); err != nil ||
 		snapshot.Candidates == nil || row.PreviewedAt <= 0 {
 		return automationError(errors.New("已有候选预览格式无效"), 500)
+	}
+	for i := range snapshot.Candidates {
+		candidate := &snapshot.Candidates[i]
+		if reason := policy.FilmTVRejection(candidate.SourceCategory); reason != "" && candidate.Eligible {
+			candidate.Eligible = false
+			candidate.Reasons = append(candidate.Reasons, reason+"，请重新获取候选")
+			for j := range candidate.Targets {
+				candidate.Targets[j].Eligible = false
+			}
+		}
 	}
 	preview := map[string]any{
 		"candidates": snapshot.Candidates, "settings": snapshot.Settings, "previewed_at": row.PreviewedAt,
@@ -154,7 +165,7 @@ func buildWebPreviewSnapshot(rows []policy.Candidate, route automationSnapshot) 
 	}
 	for _, row := range rows {
 		snapshot.Candidates = append(snapshot.Candidates, automationPreviewCandidate{
-			ID: row.ID, Title: row.Title, DetailURL: previewDetailURL(row.DetailURL, row.ID),
+			ID: row.ID, Title: row.Title, DetailURL: previewDetailURL(row.DetailURL, row.ID), SourceCategory: row.SourceCategory,
 			Size: row.Size, Seeders: row.Seeders, Leechers: row.Leechers, Official: row.Official,
 			Episode: row.Episode, PreviouslyDownloaded: row.PreviouslyDownloaded,
 			DuplicateKnown: row.DuplicateKnown, Duplicate: row.Duplicate, Eligible: row.Eligible, Reasons: row.Reasons, Targets: row.Targets,

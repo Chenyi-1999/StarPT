@@ -69,12 +69,29 @@ func TestWebAutomationPreviewPersistsAcrossReopen(t *testing.T) {
 	rows := got["candidates"].([]automationPreviewCandidate)
 	settings := got["settings"].(automationPreviewSettings)
 	if len(rows) != 1 || rows[0].Title != "Movie-GROUP" || rows[0].ID != "1" ||
-		rows[0].DetailURL != "https://source.example.com/details.php?id=1" || !rows[0].Eligible ||
+		rows[0].DetailURL != "https://source.example.com/details.php?id=1" || !rows[0].Eligible || rows[0].SourceCategory != "category.movie" ||
 		settings.SourceSite != "zmpt" || settings.TargetSite != "novahd" || settings.MinSeeders != 4 ||
 		got["previewed_at"] != now.UnixMilli() ||
 		got["source_digest"] == nil || got["source_digest"] != result["source_digest"] ||
 		got["target_digest"] == nil || got["target_digest"] != result["target_digest"] {
 		t.Fatalf("wrong restored preview: %+v", got)
+	}
+}
+
+func TestWebAutomationPreviewDisablesLegacyEligibleRowsWithoutCategory(t *testing.T) {
+	s, _ := automationFixture(t)
+	payload := `{"candidates":[{"id":"17","title":"Old result","eligible":true,"targets":[{"site":"novahd","eligible":true}]},{"id":"18","title":"Already denied","eligible":false,"reasons":["禁转"]}],"settings":{}}`
+	if saved, err := s.repo.SavePreview(1, s.now().UnixMilli(), payload); err != nil || !saved {
+		t.Fatalf("could not seed historical preview: saved=%v, err=%v", saved, err)
+	}
+	rows := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate)
+	if len(rows) != 2 || rows[0].Eligible || rows[0].Targets[0].Eligible || len(rows[0].Reasons) != 1 ||
+		!strings.Contains(rows[0].Reasons[0], "重新获取候选") || len(rows[1].Reasons) != 1 || rows[1].Reasons[0] != "禁转" {
+		t.Fatalf("stale preview allowed unchecked category or overwrote an existing reason: %+v", rows)
+	}
+	stored, err := s.repo.LatestPreview()
+	if err != nil || stored.JSON != payload {
+		t.Fatalf("preview read wrote to the underlying snapshot: %+v %v", stored, err)
 	}
 }
 

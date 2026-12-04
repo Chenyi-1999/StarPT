@@ -1,4 +1,4 @@
-import{d as Y,ar as me,g as P,w as o,r as m,o as R,f as s,a as r,h as a,u as ge,v as n,b3 as c,_ as Z,m as we,$ as ye,c as W,b as $,A as d,a0 as ke,t as w,j as X}from"./index-DWPgSn_9.js";const xe=`请为 STARPT 生成一个站点配置 JSON，内容必须符合我提供的当前版本 Schema 和模板。根据我提供的脱敏 URL 和服务器实际返回的 HTML 选取路径和选择器。
+import{d as Y,ar as me,g as P,w as o,r as m,o as R,f as s,a as r,h as a,u as ge,v as n,b3 as c,_ as Z,m as we,$ as ye,c as W,b as $,A as d,a0 as ke,t as w,j as X}from"./index-CiZgn-V8.js";const xe=`请为 STARPT 生成一个站点配置 JSON，内容必须符合我提供的当前版本 Schema 和模板。根据我提供的脱敏 URL 和服务器实际返回的 HTML 选取路径和选择器。
 
 站点名称：[名称]
 站点 ID：[希望使用的唯一小写代号]

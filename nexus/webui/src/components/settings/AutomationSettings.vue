@@ -437,6 +437,16 @@
                     <div class="row-meta">
                       {{ siteName(row.source) }} → {{ siteName(row.target) }}
                     </div>
+                    <a
+                      v-if="safeDetailUrl(row.source_detail_url)"
+                      class="row-meta source-detail-link"
+                      :href="safeDetailUrl(row.source_detail_url)"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      :aria-label="`打开源站详情：${row.title || siteName(row.source)}`"
+                    >
+                      源站详情
+                    </a>
                   </template>
                 </el-table-column>
                 <el-table-column label="进度与状态" min-width="145">
@@ -749,6 +759,7 @@ const taskBadges: Record<string, StatusBadge> = {
   already_exists: { label: '已存在', type: 'info' },
   needs_review: { label: '结果待核对', type: 'warning' },
   cancelled: { label: '已取消', type: 'info' },
+  skipped_media: { label: '已跳过', type: 'info' },
   failed: { label: '失败', type: 'danger' },
 }
 const taskStatus = (task: AutomationTask): StatusBadge =>
@@ -1928,6 +1939,17 @@ onUnmounted(() => {
 
 .row-meta {
   margin-top: 3px;
+}
+
+.source-detail-link {
+  display: inline-block;
+  text-decoration: none;
+}
+
+.source-detail-link:hover {
+  color: var(--star-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .candidate-detail-link {

@@ -11,6 +11,30 @@ import (
 	"github.com/pt-nexus/server/internal/service/processing/siteprofile"
 )
 
+// presentAutomationTaskViews 为工作台任务添加已校验的源站详情地址。
+// 站点配置按站点 ID 缓存；常见的冻结快照路径不会产生额外数据库读取。
+func (s *AutomationService) presentAutomationTaskViews(ctx context.Context, rows []repository.AutomationTask) []automationTaskView {
+	views := make([]automationTaskView, 0, len(rows))
+	profileCache := map[string]*siteprofile.Profile{}
+	for _, task := range rows {
+		view := automationTaskView{AutomationTask: task}
+		var snapshot automationSnapshot
+		if json.Unmarshal([]byte(task.Snapshot), &snapshot) != nil {
+			snapshot = automationSnapshot{}
+		}
+		source, loaded := profileCache[task.Source]
+		if snapshot.Source.ID != "" {
+			source = s.automationReviewProfile(ctx, task.Source, snapshot.Source)
+		} else if !loaded {
+			source = s.automationReviewProfile(ctx, task.Source, snapshot.Source)
+			profileCache[task.Source] = source
+		}
+		view.SourceDetailURL = automationReviewDetailURL(source, task.SourceID)
+		views = append(views, view)
+	}
+	return views
+}
+
 // presentAutomationReviewTask 用已保存的证据生成核对入口，仅访问本地数据库。
 func (s *AutomationService) presentAutomationReviewTask(ctx context.Context, row *repository.AutomationReviewTask) {
 	hash := strings.ToLower(strings.TrimSpace(row.SourceHash))

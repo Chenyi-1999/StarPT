@@ -883,6 +883,13 @@ func (s *MigrateService) executePublishQueueTask(cfg publishQueueConfig, taskRec
 				_ = s.queueRepo.UpdateTaskAfterRequeue(taskID, time.Now().Add(30*time.Second), "自动化插件或自动发布已关闭", "")
 				return
 			}
+			var mediaSkip *automationMediaSkipError
+			if errors.As(err, &mediaSkip) {
+				if err := s.automation.repo.ResolveMediaSkipBeforePublish(taskID, mediaSkip.Error(), s.automation.now()); err != nil && !errors.Is(err, repository.ErrAutomationFence) {
+					logx.Errorf(publishQueueLogModule, "保存自动发布前影视规则排除结果失败 id=%d", taskID)
+				}
+				return
+			}
 			var targetCheck *automationTargetCheckError
 			if errors.As(err, &targetCheck) {
 				if err := s.automation.repo.ResolveTargetBeforePublish(taskID, targetCheck.state, s.automation.now()); err != nil && !errors.Is(err, repository.ErrAutomationFence) {

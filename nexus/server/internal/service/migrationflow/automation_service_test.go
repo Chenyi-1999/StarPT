@@ -73,7 +73,7 @@ func automationFakePages(t *testing.T, s *AutomationService, titles ...string) *
 		case req.URL.Host == "target.example.com":
 			body = "<p>没有找到相关种子</p>"
 		case req.URL.Path == "/details.php":
-			body = "<h1>" + title + `</h1><div id="kdescr">description</div><table>基本信息 做种者: 5 下载者: 2</table><a href="/download.php?id=1">download</a>`
+			body = "<h1>" + title + `</h1><div id="kdescr">description</div><table><tr><td class="rowhead">基本信息</td><td>大小：1 GiB 类型: 电影 / Movies 视频类: WEB-DL 做种者: 5 下载者: 2</td></tr></table><a href="/download.php?id=1">download</a>`
 		case req.URL.Path == "/download.php":
 			body = "d8:announce35:https://source.example.com/announce4:infod6:lengthi1073741824e4:name4:test12:piece lengthi1073741824e6:pieces20:xxxxxxxxxxxxxxxxxxxx7:privatei1eee"
 		default:

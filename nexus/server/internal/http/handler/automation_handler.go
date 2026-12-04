@@ -132,7 +132,7 @@ func (h *AutomationHandler) ListTasks(c *gin.Context) {
 		c.JSON(status, result)
 		return
 	}
-	result, status := h.service.ListTasksContext(c.Request.Context())
+	result, status := h.service.ListWebTasks(c.Request.Context())
 	c.JSON(status, result)
 }
 

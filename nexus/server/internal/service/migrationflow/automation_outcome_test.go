@@ -16,7 +16,7 @@ func TestAutomationTargetCheckStateRequiresUnchangedSource(t *testing.T) {
 	task := repository.AutomationTask{InfoHash: strings.Repeat("a", 40), Size: 6 * policy.GiB}
 	candidate := policy.Candidate{
 		Official: true, RestrictionsKnown: true, Allowed: true, Size: task.Size, InfoHash: task.InfoHash,
-		Seeders: 12, Torrent: []byte{1},
+		Seeders: 12, Torrent: []byte{1}, SourceCategory: "category.movie",
 	}
 	if got := automationTargetCheckState(candidate, task, settings); got != repository.AutomationStateWaitingTarget {
 		t.Fatalf("unknown target got state %q", got)

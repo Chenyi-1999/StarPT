@@ -206,6 +206,9 @@ func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTas
 	if !candidate.RestrictionsKnown {
 		return errors.New("无法确认源站转种权限，已停止发布")
 	}
+	if reason := policy.FilmTVRejection(candidate.SourceCategory); reason != "" {
+		return &automationMediaSkipError{reason: reason}
+	}
 	if usePublishReceipt {
 		candidate = policy.EvaluateForPublishReceipt(candidate, snapshot.Settings)
 	} else {

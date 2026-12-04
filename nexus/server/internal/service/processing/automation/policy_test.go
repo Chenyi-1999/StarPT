@@ -99,8 +99,8 @@ func TestAutomationTargetSitesLegacyAndValidation(t *testing.T) {
 }
 func TestPolicyUnknownChecksCannotBecomeEligible(t *testing.T) {
 	s := Defaults()
-	base := Candidate{ID: "1", Size: GiB, InfoHash: "0123456789012345678901234567890123456789", Torrent: []byte("metadata"), Seeders: 3, Allowed: true, Official: true}
-	for _, c := range []Candidate{base, {ID: base.ID, Size: base.Size, InfoHash: base.InfoHash, Torrent: base.Torrent, Seeders: 3, RestrictionsKnown: true, Allowed: true, Official: true}} {
+	base := Candidate{ID: "1", SourceCategory: "category.movie", Size: GiB, InfoHash: "0123456789012345678901234567890123456789", Torrent: []byte("metadata"), Seeders: 3, Allowed: true, Official: true}
+	for _, c := range []Candidate{base, {ID: base.ID, SourceCategory: base.SourceCategory, Size: base.Size, InfoHash: base.InfoHash, Torrent: base.Torrent, Seeders: 3, RestrictionsKnown: true, Allowed: true, Official: true}} {
 		if Evaluate(c, s).Eligible {
 			t.Fatal("unknown permission/duplicate accepted")
 		}
@@ -120,13 +120,15 @@ func TestPolicyUnknownChecksCannotBecomeEligible(t *testing.T) {
 func TestPublishReceiptPolicyStillRequiresSourceEvidence(t *testing.T) {
 	settings := Defaults()
 	valid := Candidate{
-		ID: "40", Official: true, RestrictionsKnown: true, Allowed: true,
+		ID: "40", SourceCategory: "category.movie", Official: true, RestrictionsKnown: true, Allowed: true,
 		Size: GiB, InfoHash: strings.Repeat("a", 40), Torrent: []byte("metadata"), Seeders: 3,
 	}
 	if !EvaluateForPublishReceipt(valid, settings).Eligible || Evaluate(valid, settings).Eligible {
 		t.Fatal("only receipt-based publishing can proceed without a target search")
 	}
 	for _, removeEvidence := range []func(*Candidate){
+		func(c *Candidate) { c.SourceCategory = "category.music" },
+		func(c *Candidate) { c.SourceCategory = "" },
 		func(c *Candidate) { c.RestrictionsKnown = false },
 		func(c *Candidate) { c.Allowed = false },
 		func(c *Candidate) { c.Torrent = nil },
@@ -144,7 +146,7 @@ func TestOfficialEpisodeDownloadedAndTargetAbsenceAreMandatory(t *testing.T) {
 	settings := Defaults()
 	settings.PreferOfficial, settings.TargetAbsentPriority = false, false
 	base := Candidate{
-		ID: "40", Official: true, RestrictionsKnown: true, Allowed: true, DuplicateKnown: true,
+		ID: "40", SourceCategory: "category.movie", Official: true, RestrictionsKnown: true, Allowed: true, DuplicateKnown: true,
 		Size: GiB, InfoHash: strings.Repeat("a", 40), Torrent: []byte("metadata"), Seeders: 3,
 	}
 	if !Evaluate(base, settings).Eligible {

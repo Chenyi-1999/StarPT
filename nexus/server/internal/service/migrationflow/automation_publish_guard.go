@@ -39,6 +39,9 @@ func (s *MigrateService) automationSeedForPublish(task repository.AutomationTask
 	if len(processingtagging.DetectRestrictedTags(processingpersist.ParseStringArray(row["tags"]))) > 0 {
 		return nil, errAutomationMediaRestricted
 	}
+	if err := automationStoredMediaCategory(row); err != nil {
+		return nil, err
+	}
 	// 必须读取原始状态：通用标准化会把未知值降为 none，不能用于自动发布授权。
 	status := strings.ToLower(strings.TrimSpace(processingshared.ToString(row["screenshot_review_status"], "")))
 	if status != processingshared.ScreenshotReviewStatusNone && status != processingshared.ScreenshotReviewStatusConfirmed {

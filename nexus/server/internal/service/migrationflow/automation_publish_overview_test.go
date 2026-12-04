@@ -49,6 +49,7 @@ func TestAutomationPublishOverview(t *testing.T) {
 		{Trigger: "automation", Status: repository.PublishQueueStatusSuccess},
 		{Trigger: "automation", Status: repository.PublishQueueStatusSuccess},
 		{Trigger: "automation", Status: repository.PublishQueueStatusFailed},
+		{Trigger: "automation", Status: repository.PublishQueueStatusSuccess},
 	}
 	if err := db.Create(&queues).Error; err != nil {
 		t.Fatal(err)
@@ -59,6 +60,9 @@ func TestAutomationPublishOverview(t *testing.T) {
 		{ID: "child-duplicate", SourceTaskID: ownerID, SourceID: "source-one", Target: "duplicate", State: "already_exists", PublishConfirmedAt: 70, UpdatedAt: 20},
 		{ID: "source-all-done", SourceID: "source-two", Target: "done", State: "succeeded", PublishAttempted: true, QueueID: &queues[1].ID, UpdatedAt: 80},
 		{ID: "source-old", RunID: legacy.ID, SourceID: "legacy-source", Target: "future", Title: "旧资源", State: "succeeded", PublishAttempted: true, PublishConfirmedAt: 42, QueueID: &queues[2].ID, UpdatedAt: 8},
+		{ID: "source-excluded", SourceID: "source-three", Target: "success", State: repository.AutomationStateSkippedMedia, Snapshot: marshal(owner), UpdatedAt: 91},
+		{ID: "source-excluded-partial", SourceID: "source-four", Target: "success", State: "succeeded", PublishAttempted: true, QueueID: &queues[3].ID, Snapshot: marshal(owner), UpdatedAt: 92},
+		{ID: "child-excluded", SourceID: "source-four", SourceTaskID: "source-excluded-partial", Target: "failed", State: repository.AutomationStateSkippedMedia, UpdatedAt: 93},
 	}
 	for i := range rows {
 		rows[i].Month, rows[i].Source = "2026-11", "zmpt"

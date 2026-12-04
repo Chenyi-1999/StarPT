@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	acquireextract "github.com/pt-nexus/server/internal/service/acquire/extract"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 	"golang.org/x/net/html"
 )
@@ -192,6 +193,7 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 			c.Title = title
 		}
 	}
+	c.SourceCategory = declaredSourceCategory(doc, source)
 	c.RestrictionsKnown, c.Allowed = Restrictions(doc, source)
 	applySourceEvidence(&c, entry.flags)
 	applySourceEvidence(&c, detailSourceEvidence(doc, source, zmpt))
@@ -275,6 +277,19 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 	}
 	c.DuplicateKnown, c.Duplicate = DuplicateEvidence(doc, target)
 	return c, nil
+}
+
+// declaredSourceCategory 读取种子详情的分类表格并排除可由发布者编辑的简介等区域。
+func declaredSourceCategory(doc *html.Node, source Profile) string {
+	ignored := `form, nav, header, #kdescr, #description, #descr, .torrent-description, .description, textarea, template, [hidden], [aria-hidden="true"]`
+	if source.Selectors.Description != "" {
+		ignored += ", " + source.Selectors.Description
+	}
+	excluded := map[*html.Node]bool{}
+	for _, node := range Select(doc, ignored) {
+		excluded[node] = true
+	}
+	return acquireextract.DeclaredSourceCategory(doc, source.ID, excluded)
 }
 
 // TorrentAt 下载指定目标详情页对应的种子，用于核对，绝不上传或编辑。

@@ -50,6 +50,7 @@ type Settings struct {
 type Candidate struct {
 	ID                   string   `json:"id"`
 	Title                string   `json:"title"`
+	SourceCategory       string   `json:"source_category,omitempty"`
 	Size                 int64    `json:"size"`
 	InfoHash             string   `json:"info_hash"`
 	Seeders              int      `json:"seeders"`
@@ -219,10 +220,39 @@ func Validate(s Settings) error {
 	return nil
 }
 
+// IsFilmTVCategory 仅允许站点明确归类为影视的标准类别。
+func IsFilmTVCategory(category string) bool {
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "category.movie", "category.tv_series", "category.tv_shows", "category.animation",
+		"category.documentaries", "category.short_play", "category.playlet":
+		return true
+	default:
+		return false
+	}
+}
+
+// FilmTVRejection 给出未知类别或非影视类别的候选排除原因。
+func FilmTVRejection(category string) string {
+	if IsFilmTVCategory(category) {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "":
+		return "无法确认源站影视分类"
+	case "category.music", "category.mv", "category.audiobook":
+		return "源站分类为音乐或音频，已排除"
+	default:
+		return "源站分类不属于影视，已排除"
+	}
+}
+
 // SourceRejection 返回可在读取种子元数据前确定的源站排除原因。
 // 返回空列表时仍需核验完整体积、做种情况和目标站查重，未确认官方身份的候选不通过。
 func SourceRejection(c Candidate) []string {
 	reasons := []string{}
+	if reason := FilmTVRejection(c.SourceCategory); reason != "" {
+		reasons = append(reasons, reason)
+	}
 	if !c.Official {
 		reasons = append(reasons, "未确认源站官种")
 	}

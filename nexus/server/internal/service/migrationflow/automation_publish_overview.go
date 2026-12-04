@@ -144,7 +144,9 @@ func pendingAutomationPublishView(group *automationPublishOverviewGroup, run aut
 		task.ID = group.owner.SourceTaskID
 	}
 	byTarget := make(map[string]repository.AutomationPublishOverviewRow, len(group.rows))
+	mediaExcluded := false
 	for _, row := range group.rows {
+		mediaExcluded = mediaExcluded || row.State == repository.AutomationStateSkippedMedia
 		if row.Target != "" {
 			if _, known := byTarget[row.Target]; !known {
 				byTarget[row.Target] = row
@@ -162,7 +164,12 @@ func pendingAutomationPublishView(group *automationPublishOverviewGroup, run aut
 			return
 		}
 		seen[target.ID] = true
-		status := automationPublishStatus(byTarget[target.ID], target.Duplicate)
+		row, exists := byTarget[target.ID]
+		// 分类限制适用于整个源资源，跳过此前尚未创建的目标任务。
+		if row.State == repository.AutomationStateSkippedMedia || mediaExcluded && !exists {
+			return
+		}
+		status := automationPublishStatus(row, target.Duplicate)
 		pending = pending || status != "published"
 		name := target.Name
 		if name == "" {

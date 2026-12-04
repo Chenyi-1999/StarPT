@@ -44,7 +44,7 @@ func TestReadOnlyScanMetadataAndExplicitEmptyEvidence(t *testing.T) {
 		case req.URL.Host == "target.example.com":
 			body = "<html><p>没有找到相关种子</p></html>"
 		case req.URL.Path == "/details.php":
-			body = `<h1>Movie-GROUP</h1><div id="kdescr">影片介绍</div><table><tr><td>基本信息 做种者: 5 下载者: 2</td></tr></table><a href="/download.php?id=1">download</a>`
+			body = `<h1>Movie-GROUP</h1><div id="kdescr">影片介绍</div><table><tr><td>基本信息 做种者: 5 下载者: 2</td></tr><tr><th>类型</th><td>category.movie</td></tr></table><a href="/download.php?id=1">download</a>`
 		case req.URL.Path == "/download.php":
 			body = "d8:announce35:https://source.example.com/announce4:infod6:lengthi1073741824e4:name4:test12:piece lengthi1073741824e6:pieces20:xxxxxxxxxxxxxxxxxxxx7:privatei1eee"
 		default:
@@ -363,7 +363,7 @@ func zmptTestDetailWithTorrent(id, title string, torrent []byte) string {
 	if err != nil {
 		panic(err)
 	}
-	return `<h1 id="top">` + title + `</h1><span id="hashID">` + meta.InfoHash + `</span><div id="resultContainer"></div><div id="kdescr">影片介绍</div><table><tr><td>基本信息 做种者: 8 下载者: 2</td></tr></table><a href="/download.php?id=` + id + `">download</a>`
+	return `<h1 id="top">` + title + `</h1><span id="hashID">` + meta.InfoHash + `</span><div id="resultContainer"></div><div id="kdescr">影片介绍</div><table><tr><td>基本信息 做种者: 8 下载者: 2</td></tr><tr><th>类型</th><td>category.movie</td></tr></table><a href="/download.php?id=` + id + `">download</a>`
 }
 
 func zmptTestTorrent(size int64) string {

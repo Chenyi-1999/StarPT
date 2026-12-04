@@ -124,6 +124,12 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			s.failTask(task, "下载前重新检查失败", false)
 			return
 		}
+		if candidate.Official && candidate.RestrictionsKnown && candidate.Allowed && !candidate.Episode && !candidate.PreviouslyDownloaded {
+			if reason := policy.FilmTVRejection(candidate.SourceCategory); reason != "" {
+				s.skipAutomationMediaTask(task, reason)
+				return
+			}
+		}
 		switch automationTargetCheckState(candidate, task, snapshot.Settings) {
 		case repository.AutomationStateAlreadyExists:
 			_ = s.repo.SkipExistingBeforeDownload(task, s.now())
@@ -264,7 +270,10 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 		}
 		if err := s.prepareAutomationMedia(ctx, task, snapshot, d); err != nil {
 			if s.authorizedTask(task, snapshot) == nil {
-				if errors.Is(err, errAutomationMediaRestricted) {
+				var mediaSkip *automationMediaSkipError
+				if errors.As(err, &mediaSkip) {
+					s.skipAutomationMediaTask(task, mediaSkip.reason)
+				} else if errors.Is(err, errAutomationMediaRestricted) {
 					s.failTask(task, err.Error(), false)
 				} else {
 					s.waitForAutomationMedia(task, err.Error())
@@ -276,7 +285,12 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if _, err = s.migrate.automationSeedForPublish(task, snapshot); err != nil {
-			s.waitForAutomationMedia(task, err.Error())
+			var mediaSkip *automationMediaSkipError
+			if errors.As(err, &mediaSkip) {
+				s.skipAutomationMediaTask(task, mediaSkip.reason)
+			} else {
+				s.waitForAutomationMedia(task, err.Error())
+			}
 			return
 		}
 		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "ready", "message": "资料已就绪，等待独立自动发布开关", "media_retry_at": 0}, s.now()); err != nil {
@@ -299,7 +313,12 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if err = s.enqueueNative(task, snapshot); err != nil && !errors.Is(err, repository.ErrAutomationPluginDisabled) {
-			s.failTask(task, "原生队列交接失败，未尝试上传："+err.Error(), false)
+			var mediaSkip *automationMediaSkipError
+			if errors.As(err, &mediaSkip) {
+				s.skipAutomationMediaTask(task, mediaSkip.reason)
+			} else {
+				s.failTask(task, "原生队列交接失败，未尝试上传："+err.Error(), false)
+			}
 		}
 	}
 }

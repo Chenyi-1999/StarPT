@@ -127,6 +127,32 @@ func TestAutomationMediaWaitsResumesAndQueuesOnce(t *testing.T) {
 	}
 }
 
+// TestAutomationMediaSkipsAudiobookBeforePreparation 核对已下载的非影视类型停止继续处理。
+func TestAutomationMediaSkipsAudiobookBeforePreparation(t *testing.T) {
+	s, _, db := automationNativeFixture(t)
+	task := automationDownloadTask(t, s, db)
+	automationReviewSeed(t, db, task, "none", 3)
+	if err := db.Exec("ALTER TABLE seed_parameters ADD COLUMN type TEXT").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Table("seed_parameters").Where("hash = ?", task.InfoHash).Update("type", "category.audiobook").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&task).Update("state", repository.AutomationStateWaitingMedia).Error; err != nil {
+		t.Fatal(err)
+	}
+	automationReviewSettings(t, s)
+	client := newAutomationFakeMediaClient(task)
+	s.downloaderHook = func(string) (automationDownloader, error) { return client, nil }
+
+	s.Tick(context.Background())
+	row, err := s.repo.Task(task.ID)
+	if err != nil || row.State != repository.AutomationStateSkippedMedia || !row.DownloadAttempted ||
+		row.PublishAttempted || row.QueueID != nil || client.adds != 0 || client.fileChecks != 0 || client.reads != 0 || client.shots != 0 {
+		t.Fatalf("downloaded audiobook continued automation: %+v client=%+v err=%v", row, client, err)
+	}
+}
+
 // TestAutomationMediaReusesQuoteAndScreenshots 验证只缺报告时先从简介补全，完全不派发客户端媒体任务。
 func TestAutomationMediaReusesQuoteAndScreenshots(t *testing.T) {
 	a, m, db := automationNativeFixture(t)
