@@ -1,6 +1,10 @@
 package crossseed
 
-import "github.com/pt-nexus/server/internal/repository"
+import (
+	"sync"
+
+	"github.com/pt-nexus/server/internal/repository"
+)
 
 type CrossSeedQueryParams struct {
 	Page                  int
@@ -8,6 +12,7 @@ type CrossSeedQueryParams struct {
 	Search                string
 	PathFilters           []string
 	IsDeleted             string
+	SeedingStatus         string
 	ExcludeTargetSites    string
 	ReviewStatus          string
 	IncludeUniquePaths    bool
@@ -18,7 +23,9 @@ type CrossSeedQueryParams struct {
 }
 
 type CrossSeedService struct {
-	repo *repository.CrossSeedRepository
+	repo              *repository.CrossSeedRepository
+	presenceConfig    func() map[string]any
+	presenceRecheckMu sync.Mutex
 }
 
 func NewCrossSeedService(repo *repository.CrossSeedRepository) *CrossSeedService {

@@ -20,6 +20,7 @@ import (
 	"github.com/pt-nexus/server/internal/platform/netproxy"
 	"github.com/pt-nexus/server/internal/repository"
 	"github.com/pt-nexus/server/internal/service"
+	"github.com/pt-nexus/server/internal/service/assistant"
 	migrationflow "github.com/pt-nexus/server/internal/service/migrationflow"
 	"github.com/pt-nexus/server/internal/service/torrentdata"
 	"github.com/pt-nexus/server/internal/service/uploadlimiter"
@@ -73,6 +74,9 @@ func NewApp() (*App, error) {
 	})
 	localQueryService := service.NewLocalQueryService(repository.NewLocalQueryRepository(store), cfgManager, paths.DataDir)
 	crossSeedService := service.NewCrossSeedService(repository.NewCrossSeedRepository(store))
+	if err := crossSeedService.InitPresenceRecheck(cfgManager.Get); err != nil {
+		return nil, fmt.Errorf("初始化做种记录复核失败: %w", err)
+	}
 
 	siteRepo := repository.NewSiteRepository(store)
 	torrentRepo := repository.NewTorrentRepository(store)
@@ -226,6 +230,8 @@ func NewApp() (*App, error) {
 		c.JSON(status, result)
 	})
 	handler.NewAutomationHandler(automationService).RegisterRoutes(engine.Group("/api/automation"))
+	assistantService := assistant.NewService(paths.DataDir, store.DB, settingsService.DownloadersList, automationService.GetSettingsContext)
+	handler.NewAssistantHandler(assistantService).RegisterRoutes(engine.Group("/api/assistant"))
 	machineHandler := handler.NewMachineHandler(machineService, profilesService, automationService)
 	machineHandler.RegisterAdmin(engine.Group("/api"))
 	machineHandler.RegisterV1(engine.Group("/api/v1"))
@@ -347,6 +353,7 @@ func registerRoutes(
 
 		api.GET("/cross-seed-data/unique-paths", crossSeedHandler.UniquePaths)
 		api.GET("/cross-seed-data", crossSeedHandler.Data)
+		api.POST("/cross-seed-data/recheck-missing", crossSeedHandler.RecheckMissing)
 		api.POST("/cross-seed-data/test-no-auth", crossSeedHandler.TestNoAuth)
 		api.GET("/cross-seed-data/test-no-auth", crossSeedHandler.TestNoAuth)
 		api.POST("/cross-seed-data/delete", crossSeedHandler.DeleteData)

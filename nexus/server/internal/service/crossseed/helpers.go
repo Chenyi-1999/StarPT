@@ -231,14 +231,15 @@ func matchesReviewStatusWithTaggedReview(item map[string]any, reviewStatus strin
 	if !ok {
 		publishable = false
 	}
+	missing := boolFromAny(item["is_deleted"]) && toString(item["seeding_status"], "") != "present"
 
 	switch reviewStatus {
 	case "reviewed":
 		return publishable || (includeTagged && isRowPublishableWithTaggedReview(item, reverseMappings, true))
 	case "unreviewed":
-		return !boolFromAny(item["is_deleted"]) && !publishable
+		return !missing && !publishable
 	case "error":
-		return boolFromAny(item["is_deleted"])
+		return missing
 	default:
 		return true
 	}

@@ -14,7 +14,13 @@
     class="star-titlebar desktop-drag-region"
     @dblclick="handleDesktopNavDoubleClick"
   >
-    <img class="star-titlebar__brand" src="/starpt-wordmark.svg" width="106" height="24" alt="STARPT" />
+    <img
+      class="star-titlebar__brand"
+      src="/starpt-wordmark.svg"
+      width="106"
+      height="24"
+      alt="STARPT"
+    />
     <DesktopWindowControls
       compact
       :is-maximised="isMaximised"
@@ -28,7 +34,12 @@
     <div class="star-shell__bar desktop-drag-region" @dblclick="handleDesktopNavDoubleClick">
       <NeonLogo />
       <span v-if="showMobileNav" class="star-shell__location">{{ currentRouteTitle }}</span>
-      <PillNav v-else class="desktop-no-drag" :items="primaryNavigation" :active-href="activeRoute" />
+      <PillNav
+        v-else
+        class="desktop-no-drag"
+        :items="primaryNavigation"
+        :active-href="activeRoute"
+      />
       <div class="star-shell__actions desktop-no-drag">
         <button
           v-if="!showMobileNav && canRefresh"
@@ -245,6 +256,7 @@
   </main>
 
   <VersionUpdate ref="versionUpdateRef" @version-loaded="(version) => (currentVersion = version)" />
+  <AssistantCommandPanel v-if="!isLoginPage" />
 </template>
 
 <script setup lang="ts">
@@ -277,6 +289,7 @@ import NeonLogo from '@/components/NeonLogo.vue'
 import PillNav from '@/components/PillNav.vue'
 import { useDesktopWindowControls } from '@/desktop/windowControls'
 import VersionUpdate from '@/components/VersionUpdate.vue'
+import AssistantCommandPanel from '@/components/AssistantCommandPanel.vue'
 import {
   useTaskMonitorStore,
   type TaskMonitorAction,
@@ -520,7 +533,9 @@ const openTaskRoute = (routeTarget?: { path: string; query?: Record<string, stri
     void router.push({ path: '/plugins', query: { ...routeTarget.query, plugin: 'automation' } })
     return
   }
-  void router.push(routeTarget.query ? { path: routeTarget.path, query: routeTarget.query } : routeTarget.path)
+  void router.push(
+    routeTarget.query ? { path: routeTarget.path, query: routeTarget.query } : routeTarget.path,
+  )
 }
 
 const isRefreshing = ref(false)
@@ -588,7 +603,9 @@ const handleGlobalRefresh = async () => {
     if (shouldDelegateRefreshToComponent(refreshPath) && refreshComponent) {
       await refreshComponent()
     } else {
-      const response = await axios.post<{ success?: boolean; message?: string }>('/api/refresh_data')
+      const response = await axios.post<{ success?: boolean; message?: string }>(
+        '/api/refresh_data',
+      )
       if (response.data?.success === false) {
         throw new Error(response.data.message || '数据刷新失败')
       }

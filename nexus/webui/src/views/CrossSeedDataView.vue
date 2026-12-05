@@ -38,7 +38,7 @@
 
       <HoldButton
         v-if="isMaintenanceMode && isDeleteMode && selectedRows.length > 0"
-        :key="JSON.stringify(selectedRows.map(row => [row.site_name, row.torrent_id]))"
+        :key="JSON.stringify(selectedRows.map((row) => [row.site_name, row.torrent_id]))"
         :label="getDeleteButtonText()"
         style="margin-right: 15px"
         @hold="executeBatchDelete"
@@ -84,6 +84,23 @@
         }}
       </el-button>
 
+      <el-button
+        v-if="isMaintenanceMode"
+        :loading="recheckingPresence"
+        @click="recheckMissingPresence"
+        plain
+      >
+        复核无记录
+      </el-button>
+      <el-button
+        v-if="isMaintenanceMode"
+        :type="activeFilters.seedingStatus === 'pending_delete' ? 'warning' : 'default'"
+        :aria-pressed="activeFilters.seedingStatus === 'pending_delete'"
+        @click="togglePendingDeleteFilter"
+        plain
+      >
+        待删除
+      </el-button>
       <el-button
         v-if="isMaintenanceMode"
         type="danger"
@@ -138,6 +155,10 @@
       </div>
     </div>
 
+    <p v-if="isMaintenanceMode && presenceSummary" class="presence-summary" role="status">
+      {{ presenceSummary }}
+    </p>
+
     <div v-if="filterDialogVisible" class="filter-overlay" @click.self="closeFilterDialog">
       <el-card class="filter-card">
         <template #header>
@@ -163,11 +184,12 @@
           </div>
 
           <template v-if="isMaintenanceMode">
-            <el-divider content-position="left">删除状态</el-divider>
-            <el-radio-group v-model="tempFilters.isDeleted" style="width: 100%">
+            <el-divider content-position="left">下载器记录</el-divider>
+            <el-radio-group v-model="tempFilters.seedingStatus" style="width: 100%">
               <el-radio :label="''">全部</el-radio>
-              <el-radio :label="'0'">未删除</el-radio>
-              <el-radio :label="'1'">已删除</el-radio>
+              <el-radio v-for="(label, status) in presenceLabels" :key="status" :label="status">
+                {{ label }}
+              </el-radio>
             </el-radio-group>
           </template>
 
@@ -261,6 +283,12 @@
               <div class="main-title-line" :title="scope.row.title">
                 {{ scope.row.title || '' }}
               </div>
+              <p
+                v-if="isMaintenanceMode && scope.row.seeding_status === 'present'"
+                class="seed-presence-ok"
+              >
+                下载器有记录
+              </p>
               <p v-for="issue in getSeedIssues(scope.row)" :key="issue" class="seed-issue">
                 {{ issue }}
               </p>
@@ -434,6 +462,9 @@
             <strong>{{ row.subtitle || row.title || row.torrent_id }}</strong>
             <small v-if="row.subtitle && row.title">{{ row.title }}</small>
             <small>{{ row.nickname || row.site_name }} · #{{ row.torrent_id }}</small>
+            <p v-if="isMaintenanceMode && row.seeding_status === 'present'" class="seed-presence-ok">
+              下载器有记录
+            </p>
             <p v-for="issue in getSeedIssues(row)" :key="issue" class="seed-issue">{{ issue }}</p>
           </div>
           <el-button
@@ -629,6 +660,7 @@ interface SeedParameter {
   created_at: string
   updated_at: string
   is_deleted: boolean
+  seeding_status?: 'recorded' | 'present' | 'missing' | 'unknown' | 'pending_delete'
   is_reviewed: boolean
 }
 
@@ -725,6 +757,15 @@ const reverseMappings = ref<ReverseMappings>({
 const tableData = ref<SeedParameter[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
+const recheckingPresence = ref(false)
+const presenceSummary = ref('')
+const presenceLabels: Record<string, string> = {
+  recorded: '缓存有记录',
+  present: '下载器有记录',
+  missing: '缓存无记录',
+  unknown: '复核未确认',
+  pending_delete: '待删除',
+}
 const selectedRows = ref<SeedParameter[]>([])
 const dataTable = ref<InstanceType<typeof ElTable> | null>(null)
 const queueReviewVisible = ref(false)
@@ -788,7 +829,7 @@ const reviewStatusFilter = ref('')
 const filterDialogVisible = ref(false)
 const activeFilters = ref({
   paths: [] as string[],
-  isDeleted: '',
+  seedingStatus: '',
   excludeTargetSites: '',
 })
 const tempFilters = ref({ ...activeFilters.value })
@@ -821,10 +862,8 @@ const currentFilterText = computed(() => {
   if (filters.paths.length > 0) {
     filterTexts.push(`路径: ${filters.paths.length}`)
   }
-  if (isMaintenanceMode.value && filters.isDeleted === '0') {
-    filterTexts.push('未删除')
-  } else if (isMaintenanceMode.value && filters.isDeleted === '1') {
-    filterTexts.push('已删除')
+  if (isMaintenanceMode.value && presenceLabels[filters.seedingStatus]) {
+    filterTexts.push(presenceLabels[filters.seedingStatus]!)
   }
   if (isCrossSeedMode.value && filters.excludeTargetSites.trim() !== '') {
     filterTexts.push(`目标站点: ${filters.excludeTargetSites}`)
@@ -838,7 +877,7 @@ const hasActiveFilters = computed(() => {
   return (
     reviewStatusFilter.value !== '' ||
     filters.paths.length > 0 ||
-    (isMaintenanceMode.value && filters.isDeleted !== '') ||
+    (isMaintenanceMode.value && filters.seedingStatus !== '') ||
     (isCrossSeedMode.value && filters.excludeTargetSites.trim() !== '')
   )
 })
@@ -1034,8 +1073,9 @@ const hasRestrictedTag = (tags: string[] | string): boolean => {
 const getSeedIssues = (row: SeedParameter) => {
   const labels: string[] = []
 
-  if (row.is_deleted) {
-    labels.push('下载器中无做种记录')
+  const presence = row.seeding_status || (row.is_deleted ? 'missing' : 'recorded')
+  if (presence !== 'recorded' && presence !== 'present') {
+    labels.push(presenceLabels[presence] || '缓存无记录')
   }
   if (!row.is_reviewed) {
     labels.push('待检查')
@@ -1125,7 +1165,7 @@ const fetchData = async () => {
       page_size: pageSize.value.toString(),
       search: searchQuery.value,
       path_filters: JSON.stringify(activeFilters.value.paths || []),
-      is_deleted: isMaintenanceMode.value ? activeFilters.value.isDeleted : '',
+      seeding_status: isMaintenanceMode.value ? activeFilters.value.seedingStatus : '',
       exclude_target_sites: isCrossSeedMode.value ? activeFilters.value.excludeTargetSites : '',
       review_status: isCrossSeedMode.value
         ? 'reviewed'
@@ -1249,7 +1289,7 @@ const saveUiSettings = async () => {
       search_query: searchQuery.value,
       active_filters: {
         ...activeFilters.value,
-        isDeleted: isMaintenanceMode.value ? activeFilters.value.isDeleted : '',
+        seedingStatus: isMaintenanceMode.value ? activeFilters.value.seedingStatus : '',
         excludeTargetSites: isCrossSeedMode.value ? activeFilters.value.excludeTargetSites : '',
       },
     }
@@ -1271,11 +1311,14 @@ const loadUiSettings = async () => {
     pageSize.value = settings.page_size ?? 20
     searchQuery.value = settings.search_query ?? ''
     if (settings.active_filters) {
+      const legacyPresence = String(settings.active_filters.isDeleted || '')
+      const presence = String(
+        settings.active_filters.seedingStatus ??
+          (legacyPresence === '1' ? 'missing' : legacyPresence === '0' ? 'recorded' : ''),
+      )
       activeFilters.value = {
         paths: Array.isArray(settings.active_filters.paths) ? settings.active_filters.paths : [],
-        isDeleted: isMaintenanceMode.value
-          ? String(settings.active_filters.isDeleted || '').trim()
-          : '',
+        seedingStatus: isMaintenanceMode.value && presenceLabels[presence] ? presence : '',
         excludeTargetSites: isCrossSeedMode.value
           ? String(settings.active_filters.excludeTargetSites || '').trim()
           : '',
@@ -1313,7 +1356,7 @@ const handleCurrentChange = (val: number) => {
 const clearFilters = async () => {
   activeFilters.value = {
     paths: [],
-    isDeleted: '',
+    seedingStatus: '',
     excludeTargetSites: '',
   }
   reviewStatusFilter.value = ''
@@ -1376,13 +1419,51 @@ const handleResize = () => {
 }
 
 const tableRowClassName = ({ row }: { row: SeedParameter }) => {
-  if (row.is_deleted || row.unrecognized) {
+  if (row.seeding_status === 'pending_delete' || row.unrecognized) {
     return 'deleted-row'
   }
   if (!checkSelectable(row)) {
     return 'selected-row-disabled'
   }
   return ''
+}
+
+const recheckMissingPresence = async () => {
+  recheckingPresence.value = true
+  presenceSummary.value = ''
+  try {
+    const { data } = await axios.post('/api/cross-seed-data/recheck-missing', {})
+    if (!data?.success) throw new Error(data?.error || '做种记录复核失败')
+    const remainder = data.remaining > 0 ? `，另有 ${data.remaining} 条可继续复核` : ''
+    presenceSummary.value = `已复核 ${data.checked} 条，找到 ${data.found} 条，待删除 ${data.pending_delete} 条，未确认 ${data.unknown} 条${remainder}。`
+    await fetchData()
+  } catch (cause) {
+    presenceSummary.value = axios.isAxiosError(cause)
+      ? cause.response?.data?.error || '下载器复核失败，请重试。'
+      : cause instanceof Error
+        ? cause.message
+        : '下载器复核失败，请重试。'
+  } finally {
+    recheckingPresence.value = false
+  }
+}
+
+const togglePendingDeleteFilter = async () => {
+  const target = activeFilters.value.seedingStatus === 'pending_delete' ? '' : 'pending_delete'
+  activeFilters.value = target
+    ? { paths: [], seedingStatus: target, excludeTargetSites: '' }
+    : { ...activeFilters.value, seedingStatus: '' }
+  if (target && reviewStatusFilter.value !== '') {
+    await handleReviewStatusChange('')
+  } else {
+    currentPage.value = 1
+    await fetchData()
+  }
+  void saveUiSettings()
+}
+
+const onPresenceRechecked = () => {
+  if (isMaintenanceMode.value) void fetchData()
 }
 
 const selectedTorrentName = computed(() => {
@@ -1855,6 +1936,7 @@ onMounted(async () => {
     void tryOpenMaintenanceFromRoute()
   })
   window.addEventListener('resize', handleResize)
+  window.addEventListener('starpt:seeding-rechecked', onPresenceRechecked)
 })
 
 onUnmounted(() => {
@@ -1863,6 +1945,7 @@ onUnmounted(() => {
     window.clearTimeout(searchDebounceTimer)
   }
   window.removeEventListener('resize', handleResize)
+  window.removeEventListener('starpt:seeding-rechecked', onPresenceRechecked)
   // 离开维护页时清掉弹窗 store，避免污染其它场景
   if (isMaintenanceMode.value && (maintenanceDialogVisible.value || crossSeedStore.taskId)) {
     prefetchedDbSeedInfo.value = undefined
@@ -2089,6 +2172,18 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+}
+
+.presence-summary {
+  color: var(--el-text-color-regular);
+  font-size: 0.875rem;
+  margin: 0.75rem 0 0;
+}
+
+.seed-presence-ok {
+  color: var(--star-success, var(--el-color-success));
+  font-size: 0.8125rem;
+  margin: 2px 0;
 }
 
 .search-and-controls {

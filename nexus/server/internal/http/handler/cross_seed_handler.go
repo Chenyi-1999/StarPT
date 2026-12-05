@@ -39,6 +39,7 @@ func (h *CrossSeedHandler) Data(c *gin.Context) {
 		Search:                c.Query("search"),
 		PathFilters:           stringSliceQuery(c, "path_filters"),
 		IsDeleted:             c.Query("is_deleted"),
+		SeedingStatus:         c.Query("seeding_status"),
 		ExcludeTargetSites:    c.Query("exclude_target_sites"),
 		ReviewStatus:          c.Query("review_status"),
 		IncludeUniquePaths:    includeUniquePaths,
@@ -53,6 +54,11 @@ func (h *CrossSeedHandler) Data(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, result)
+}
+
+func (h *CrossSeedHandler) RecheckMissing(c *gin.Context) {
+	result, status := h.service.RecheckMissingSeedRecords(c.Request.Context())
+	c.JSON(status, result)
 }
 
 func (h *CrossSeedHandler) TestNoAuth(c *gin.Context) {

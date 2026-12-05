@@ -1,5 +1,13 @@
 # AI操作接口
 
+## 站内 AI 助手
+
+登录后从页面右下角展开 AI 助手，填写 OpenAI 兼容服务的公网 HTTPS API 地址、模型名称和可选的 API Key。密钥由服务端保存，更换接口时可填写新密钥。助手使用本次指令和项目汇总回答，可以建议打开维护、下载器或自动化页面，也可以提供复核无记录的操作按钮。点击按钮后才运行复核。
+
+站内接口使用管理员登录会话。通过 `GET /api/assistant/settings` 读取连接设置，`PUT /api/assistant/settings` 保存 `enabled`、`base_url`、`model` 和可选的 `api_key`。通过 `POST /api/assistant/chat` 传入 `message` 和可选的 `page`，响应包含 `reply` 和 `actions`。外部 AI 继续使用下文的机器接口。
+
+## 机器接口
+
 在控制台「AI接口」创建独立密钥，默认只读、30天到期，最长365天。完整Token只显示一次，可随时撤销。不要把管理员密码或NAS执行端令牌给AI。页面可以复制操作说明并下载OpenAPI；机器接口统一位于`/api/v1`。
 
 当前入口为`http://152.136.236.238:18120`。HTTP会明文传输凭据，外部AI接入应使用HTTPS或可信加密通道。现有服务器页面无需在本地启动程序。

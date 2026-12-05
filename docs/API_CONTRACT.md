@@ -190,3 +190,9 @@ Web 管理员的 `POST /api/automation/preview` 在扫描成功后保存最近�
 `scan_status` 为 `complete`、`partial` 或 `unverified`。详情 `scan_issues` 按目录返回 `path`、`downloader_name`、`status` 和 `message`。无可核验任务、客户端离线、目录不可访问、引用不完整或达到扫描限制时，该范围没有可用于计数的结果。`GET /api/local_query/scan/cache` 返回上次的扫描结果。
 
 远程 qB 引用清单经已有 HTTPS 领单通道返回，只含哈希、保存路径和内容路径。媒体客户端只扫描白名单目录的顶层项目，返回缺失名称以及孤立文件的名称和体积。此流程不传输文件内容，也不提供删除操作。
+
+## 下载器记录复核
+
+管理员调用 `POST /api/cross-seed-data/recheck-missing` 复核本地缓存未匹配的记录。每次最多检查 50 个哈希，按最近检查时间轮换。返回 `checked`、`found`、`pending_delete`、`unknown` 和 `remaining`。任一启用下载器找到了任务即视为存在。两次独立查询均明确缺失才归入待删除。读取失败、历史下载器无法核验或未知哈希保留未确认。操作只保存复核结果。
+
+`GET /api/cross-seed-data` 的 `seeding_status` 字段及同名过滤参数支持 `recorded`、`present`、`missing`、`unknown` 和 `pending_delete`。复核时间为 `seeding_checked_at`，单位为 Unix 毫秒。结果在下载器配置变化或满 24 小时后失效，缓存发现任务时优先显示当前记录。旧 `is_deleted` 字段仍表示缓存关联缺失。

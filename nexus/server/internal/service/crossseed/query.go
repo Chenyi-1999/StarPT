@@ -38,31 +38,19 @@ func buildReviewStatusCondition(dbType string, reviewStatus string) (string, []a
 	return "", nil
 }
 
-func buildCurrentTorrentsSubquery(dbType string) string {
-	// Match Python build_current_torrents_subquery().
-	if strings.EqualFold(dbType, "postgresql") {
-		return fmt.Sprintf(`
-			SELECT DISTINCT ON (t.hash) t.hash, t.name, t.size, t.save_path, t.downloader_id, t.state, t.last_seen
+func buildCurrentTorrentsSubquery() string {
+	return fmt.Sprintf(`
+		SELECT hash, name, size, save_path, downloader_id, state, last_seen
+		FROM (
+			SELECT LOWER(TRIM(t.hash)) AS hash, t.name, t.size, t.save_path, t.downloader_id, t.state, t.last_seen,
+			       ROW_NUMBER() OVER (
+			           PARTITION BY LOWER(TRIM(t.hash))
+			           ORDER BY %s, CASE WHEN t.last_seen IS NULL THEN 1 ELSE 0 END, t.last_seen DESC, t.downloader_id ASC
+			       ) AS row_position
 			FROM torrents t
 			WHERE (t.is_hidden = 0 OR t.is_hidden IS NULL)
-			ORDER BY t.hash, %s, t.last_seen DESC
-		`, stateRankExpr("t"))
-	}
-	return fmt.Sprintf(`
-		SELECT t.hash, t.name, t.size, t.save_path, t.downloader_id, t.state, t.last_seen
-		FROM torrents t
-		JOIN (
-			SELECT hash,
-			       MIN(%s) AS state_rank,
-			       MAX(last_seen) AS max_last_seen
-			FROM torrents t2
-			WHERE (t2.is_hidden = 0 OR t2.is_hidden IS NULL)
-			GROUP BY hash
-		) ranked ON t.hash = ranked.hash
-		WHERE %s = ranked.state_rank
-		  AND t.last_seen = ranked.max_last_seen
-		  AND (t.is_hidden = 0 OR t.is_hidden IS NULL)
-	`, stateRankExpr("t2"), stateRankExpr("t"))
+		) ranked WHERE row_position = 1
+	`, stateRankExpr("t"))
 }
 
 func (s *CrossSeedService) UniquePaths(videoOnly bool) (map[string]any, error) {
@@ -96,17 +84,30 @@ func (s *CrossSeedService) QueryData(params CrossSeedQueryParams) (map[string]an
 
 	offset := (params.Page - 1) * params.PageSize
 	dbType := s.repo.DBType()
-	currentTorrentsSubquery := buildCurrentTorrentsSubquery(dbType)
+	currentTorrentsSubquery := buildCurrentTorrentsSubquery()
 	hasPublishQueueTable := s.repo.DB() != nil && s.repo.DB().Migrator().HasTable("publish_queue_tasks")
 	hasPublishLogTable := s.repo.DB() != nil && s.repo.DB().Migrator().HasTable("publish_logs")
 
 	fromClause := fmt.Sprintf(`
 		FROM seed_parameters sp
-		LEFT JOIN (%s) ct ON sp.hash = ct.hash
+		LEFT JOIN (%s) ct ON LOWER(TRIM(sp.hash)) = ct.hash
 	`, currentTorrentsSubquery)
 
 	whereConditions := make([]string, 0)
 	args := make([]any, 0)
+	presenceStatus := "CASE WHEN ct.hash IS NOT NULL THEN 'recorded' ELSE 'missing' END"
+	presenceChecked := "0"
+	if s.presenceConfig != nil {
+		fromClause += ` LEFT JOIN cross_seed_presence cp ON cp.hash = LOWER(TRIM(sp.hash)) AND cp.scope = ? AND cp.checked_at >= ?`
+		args = append(args, downloaderPresenceScope(s.presenceConfig()), presenceMinimumTime())
+		presenceStatus = "CASE WHEN ct.hash IS NOT NULL THEN 'recorded' ELSE COALESCE(cp.status, 'missing') END"
+		presenceChecked = "CASE WHEN ct.hash IS NOT NULL THEN 0 ELSE COALESCE(cp.checked_at, 0) END"
+	}
+	switch params.SeedingStatus {
+	case "recorded", "present", "missing", "unknown", "pending_delete":
+		whereConditions = append(whereConditions, "("+presenceStatus+") = ?")
+		args = append(args, params.SeedingStatus)
+	}
 
 	if params.VideoOnly {
 		whereConditions = append(whereConditions, buildVideoTypeCondition("sp.type"))
@@ -245,11 +246,13 @@ func (s *CrossSeedService) QueryData(params CrossSeedQueryParams) (map[string]an
 			       sp.title_components, sp.screenshot_review_status,
 			       %s,
 			       %s,
+			       %s AS seeding_status,
+			       %s AS seeding_checked_at,
 			       sp.is_reviewed, sp.updated_at
 			%s
 			%s
 			ORDER BY sp.created_at DESC
-		`, strings.Join(missingChecks, ", "), isDeletedExpr, fromClause, whereClause)
+		`, strings.Join(missingChecks, ", "), isDeletedExpr, presenceStatus, presenceChecked, fromClause, whereClause)
 
 	dataArgs := args
 	if !filterInMemory {

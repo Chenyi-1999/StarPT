@@ -707,14 +707,19 @@ func (c *qbClient) get(ctx context.Context, endpoint string, params url.Values) 
 }
 
 type transmissionClient struct {
-	host      string
-	username  string
-	password  string
-	sessionID string
-	client    *http.Client
+	host          string
+	username      string
+	password      string
+	sessionID     string
+	client        *http.Client
+	responseLimit int64
 }
 
 func newTransmissionClient(d Downloader) *transmissionClient {
+	return newTransmissionClientWithTransport(d, netproxy.ConfigureTransport(&http.Transport{ForceAttemptHTTP2: true}))
+}
+
+func newTransmissionClientWithTransport(d Downloader, transport http.RoundTripper) *transmissionClient {
 	normalized := normalizeHost(d.Host)
 	parsed, err := url.Parse(normalized)
 	host := normalized
@@ -727,7 +732,7 @@ func newTransmissionClient(d Downloader) *transmissionClient {
 		password: d.Password,
 		client: &http.Client{
 			Timeout:       90 * time.Second,
-			Transport:     netproxy.ConfigureTransport(&http.Transport{ForceAttemptHTTP2: true}),
+			Transport:     transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -770,8 +775,15 @@ func (c *transmissionClient) call(ctx context.Context, method string, args map[s
 		if err != nil {
 			return nil, err
 		}
-		respBody, _ := io.ReadAll(resp.Body)
+		var response io.Reader = resp.Body
+		if c.responseLimit > 0 {
+			response = io.LimitReader(resp.Body, c.responseLimit+1)
+		}
+		respBody, readErr := io.ReadAll(response)
 		resp.Body.Close()
+		if readErr != nil || (c.responseLimit > 0 && int64(len(respBody)) > c.responseLimit) {
+			return nil, errors.New("Transmission 响应读取失败或超出大小限制")
+		}
 
 		if resp.StatusCode == http.StatusConflict {
 			c.sessionID = strings.TrimSpace(resp.Header.Get("X-Transmission-Session-Id"))
