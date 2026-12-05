@@ -7,6 +7,7 @@ export interface TorrentSiteDetails {
 }
 
 export interface WorkingTorrent {
+  hash?: string
   name: string
   save_path: string
   size: number

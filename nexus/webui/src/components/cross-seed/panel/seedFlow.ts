@@ -1411,6 +1411,7 @@ export function createSeedFlow(deps: SeedFlowDeps): SeedFlowApi {
       // 从taskId中提取torrent_id和site_name
       // taskId可能格式: db_${torrentId}_${siteName} 或原始task_id
       let torrentId, siteName
+      const isMaintenanceSave = crossSeedStore.taskId?.startsWith('seed_maintenance_')
 
       // 如果数据是从数据库加载的，优先使用数据库模式解析
       if (isDataFromDatabase.value && taskId.value && taskId.value.startsWith('db_')) {
@@ -1437,7 +1438,9 @@ export function createSeedFlow(deps: SeedFlowDeps): SeedFlowApi {
           sourceInfoTorrentId: sourceTorrentId.value,
           siteDetails,
         })
-        siteName = await getEnglishSiteName(sourceSite.value)
+        siteName =
+          (isMaintenanceSave ? siteDetails.site_name : undefined) ||
+          (await getEnglishSiteName(sourceSite.value))
       }
 
       if (!torrentId || !siteName) {
@@ -1483,7 +1486,7 @@ export function createSeedFlow(deps: SeedFlowDeps): SeedFlowApi {
       }
 
       const currentMaintenanceMediaBase =
-        crossSeedStore.taskId?.startsWith('seed_maintenance_') &&
+        isMaintenanceSave &&
         maintenanceMediaBase?.seedId === torrentData.value.seed_id &&
         maintenanceMediaBase.taskId === taskId.value
           ? maintenanceMediaBase
@@ -1493,6 +1496,9 @@ export function createSeedFlow(deps: SeedFlowDeps): SeedFlowApi {
         torrent_id: torrentId,
         site_name: siteName,
         updated_parameters: updatedParameters,
+        ...(isMaintenanceSave && currentTorrent.hash
+          ? { maintenance_target_hash: currentTorrent.hash }
+          : {}),
         ...(currentMaintenanceMediaBase
           ? {
               maintenance_media_base: {

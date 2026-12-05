@@ -1,8 +1,10 @@
 package persist
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	parser "github.com/pt-nexus/server/internal/service/acquire/extract"
@@ -15,6 +17,18 @@ func ComposeSeedID(hash, torrentID, siteName string) string {
 
 // ParseSeedID 解析种子唯一标识。
 func ParseSeedID(seedID string) (string, string, string, error) {
+	// 标准哈希和数字种子 ID 确定了分隔位置，站点名称可以包含下划线。
+	canonical := strings.SplitN(seedID, "_", 3)
+	if len(canonical) == 3 && canonical[2] != "" && strings.Contains(canonical[2], "_") {
+		hash, id, site := canonical[0], canonical[1], canonical[2]
+		if len(hash) == 40 || len(hash) == 64 {
+			_, hashErr := hex.DecodeString(hash)
+			_, idErr := strconv.ParseUint(id, 10, 64)
+			if hashErr == nil && idErr == nil {
+				return hash, id, site, nil
+			}
+		}
+	}
 	parts := strings.Split(seedID, "_")
 	if len(parts) < 3 {
 		return "", "", "", fmt.Errorf("无效的种子ID格式: %s", seedID)

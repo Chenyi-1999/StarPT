@@ -185,8 +185,8 @@ func parseJSONStringArray(value any) []string {
 	}
 }
 
-// QueryBDInfoRecords 查询 BDInfo 记录列表基础信息（不含内存任务进度）。
-func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int, videoOnly bool) (BDInfoRecordsQueryResult, error) {
+// QueryBDInfoRecords 读取 BDInfo 任务记录，单种子查询同时包含无任务的有效存量报告。
+func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int, videoOnly bool, seedID string) (BDInfoRecordsQueryResult, error) {
 	normalizedPage := page
 	if normalizedPage <= 0 {
 		normalizedPage = 1
@@ -205,8 +205,16 @@ func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int
 		Select(`sp.hash, sp.torrent_id, sp.site_name, sp.title,
 			COALESCE(s.nickname, sp.site_name) AS nickname,
 			sp.mediainfo_status, sp.bdinfo_task_id, sp.bdinfo_started_at, sp.bdinfo_completed_at, sp.bdinfo_error, sp.mediainfo`).
-		Joins("LEFT JOIN sites s ON sp.site_name = s.site").
-		Where("sp.bdinfo_task_id IS NOT NULL")
+		Joins("LEFT JOIN sites s ON sp.site_name = s.site")
+	if seedID != "" {
+		hash, torrentID, siteName, err := processingpersist.ParseSeedID(seedID)
+		if err != nil {
+			return BDInfoRecordsQueryResult{}, ErrInvalidSeedID
+		}
+		query = query.Where("sp.hash = ? AND sp.torrent_id = ? AND sp.site_name = ?", hash, torrentID, siteName)
+	} else {
+		query = query.Where("sp.bdinfo_task_id IS NOT NULL")
+	}
 	if videoOnly {
 		query = query.Where("sp.type IN ?", []string{"category.movie", "category.tv_series", "category.animation", "category.documentaries", "category.tv_shows"})
 	}
@@ -216,7 +224,11 @@ func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int
 		case "processing":
 			query = query.Where("sp.mediainfo_status IN ?", []string{"processing_bdinfo", "processing"})
 		case "completed":
-			query = query.Where("sp.mediainfo_status = ?", "completed")
+			if seedID != "" {
+				query = query.Where("(sp.mediainfo_status = ? OR TRIM(COALESCE(sp.bdinfo_task_id, '')) = '')", "completed")
+			} else {
+				query = query.Where("sp.mediainfo_status = ?", "completed")
+			}
 		case "failed":
 			query = query.Where("(sp.mediainfo_status = ? OR (sp.bdinfo_error IS NOT NULL AND sp.bdinfo_error != ''))", "failed")
 		default:
@@ -225,13 +237,15 @@ func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int
 	}
 
 	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return BDInfoRecordsQueryResult{}, err
+	if seedID == "" {
+		if err := query.Count(&total).Error; err != nil {
+			return BDInfoRecordsQueryResult{}, err
+		}
+		offset := (normalizedPage - 1) * normalizedPageSize
+		query = query.Order("sp.bdinfo_started_at DESC").Limit(normalizedPageSize).Offset(offset)
 	}
-
-	offset := (normalizedPage - 1) * normalizedPageSize
 	rows := make([]map[string]any, 0)
-	if err := query.Order("sp.bdinfo_started_at DESC").Limit(normalizedPageSize).Offset(offset).Scan(&rows).Error; err != nil {
+	if err := query.Scan(&rows).Error; err != nil {
 		return BDInfoRecordsQueryResult{}, err
 	}
 
@@ -239,13 +253,20 @@ func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int
 	for _, row := range rows {
 		mediainfoText := toStringAny(row["mediainfo"])
 		_, isBDInfo, _ := processingmedia.ValidateMediaInfoFormat(mediainfoText)
+		status := trimToDefault(row["mediainfo_status"], "unknown")
+		if seedID != "" && strings.TrimSpace(toStringAny(row["bdinfo_task_id"])) == "" {
+			if !isBDInfo || (filter != "" && filter != "completed") {
+				continue
+			}
+			status = "completed"
+		}
 
 		records = append(records, map[string]any{
 			"seed_id":             processingpersist.ComposeSeedID(toStringAny(row["hash"]), toStringAny(row["torrent_id"]), toStringAny(row["site_name"])),
 			"title":               trimToDefault(row["title"], "未知标题"),
 			"site_name":           trimToDefault(row["site_name"], "未知站点"),
 			"nickname":            trimToDefault(row["nickname"], trimToDefault(row["site_name"], "未知站点")),
-			"mediainfo_status":    trimToDefault(row["mediainfo_status"], "unknown"),
+			"mediainfo_status":    status,
 			"bdinfo_task_id":      row["bdinfo_task_id"],
 			"bdinfo_started_at":   row["bdinfo_started_at"],
 			"bdinfo_completed_at": row["bdinfo_completed_at"],
@@ -253,6 +274,14 @@ func QueryBDInfoRecords(db *gorm.DB, statusFilter string, page int, pageSize int
 			"mediainfo":           mediainfoText,
 			"is_bdinfo":           isBDInfo,
 		})
+	}
+
+	if seedID != "" {
+		// 单条查询在校验报告后统计记录，并沿用分页响应结构。
+		total = int64(len(records))
+		if normalizedPage > 1 {
+			records = records[:0]
+		}
 	}
 
 	return BDInfoRecordsQueryResult{

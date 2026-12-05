@@ -15,13 +15,28 @@ const (
 	updateScreenshotReviewLogModule = "迁移接口-截图审查"
 )
 
+// GetDBSeedInfo 读取数据库种子资料，可使用哈希精确定位一条维护记录。
 func (h *Handler) GetDBSeedInfo(c *gin.Context) {
+	var hash string
+	if hashes, scoped := c.GetQueryArray("hash"); scoped {
+		if len(hashes) != 1 || strings.TrimSpace(hashes[0]) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "种子哈希格式无效"})
+			return
+		}
+		hash = strings.TrimSpace(hashes[0])
+	}
 	torrentID := strings.TrimSpace(c.Query("torrent_id"))
 	siteName := strings.TrimSpace(c.Query("site_name"))
 	taskID := strings.TrimSpace(c.Query("task_id"))
 	requestID := c.GetString("request_id")
 	logx.Infof(dbSeedInfoHandlerLogModule, "收到请求 请求ID=%s torrent_id=%s site_name=%s task_id=%s", requestID, torrentID, siteName, taskID)
-	result, status := h.service.GetDBSeedInfo(torrentID, siteName, taskID)
+	var result map[string]any
+	var status int
+	if hash == "" {
+		result, status = h.service.GetDBSeedInfo(torrentID, siteName, taskID)
+	} else {
+		result, status = h.service.GetDBSeedInfoByHash(hash, torrentID, siteName, taskID)
+	}
 	if success, ok := result["success"].(bool); ok && !success {
 		logx.Warnf(dbSeedInfoHandlerLogModule, "请求结束 请求ID=%s 状态码=%d success=%t error_code=%s", requestID, status, success, handlerToString(result["error_code"], ""))
 	} else if status >= http.StatusBadRequest {

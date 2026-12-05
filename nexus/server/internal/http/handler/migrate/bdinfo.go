@@ -17,7 +17,16 @@ const (
 	bdinfoTaskHandlerLogModule   = "迁移接口-BDInfo任务"
 )
 
+// BDInfoRecords 读取 BDInfo 记录，可按单条种子标识限定查询范围。
 func (h *Handler) BDInfoRecords(c *gin.Context) {
+	var seedID string
+	if seedIDs, scoped := c.GetQueryArray("seed_id"); scoped {
+		if len(seedIDs) != 1 || strings.TrimSpace(seedIDs[0]) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "种子标识格式无效"})
+			return
+		}
+		seedID = strings.TrimSpace(seedIDs[0])
+	}
 	statusFilter := strings.TrimSpace(c.Query("status_filter"))
 	page := 1
 	pageSize := 20
@@ -35,7 +44,7 @@ func (h *Handler) BDInfoRecords(c *gin.Context) {
 	logx.Infof(bdinfoStatusHandlerLogModule, "收到记录查询 请求ID=%s status_filter=%s page=%d page_size=%d", requestID, statusFilter, page, pageSize)
 	videoOnlyValue := strings.ToLower(strings.TrimSpace(c.Query("video_only")))
 	videoOnly := videoOnlyValue == "1" || videoOnlyValue == "true" || videoOnlyValue == "yes"
-	result, status := h.service.BDInfoRecords(statusFilter, page, pageSize, videoOnly)
+	result, status := h.service.BDInfoRecords(statusFilter, page, pageSize, videoOnly, seedID)
 	if status >= http.StatusBadRequest {
 		logx.Warnf(bdinfoStatusHandlerLogModule, "记录查询结束 请求ID=%s status_filter=%s 状态码=%d", requestID, statusFilter, status)
 	} else {

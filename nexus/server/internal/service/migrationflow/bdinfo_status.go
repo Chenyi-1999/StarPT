@@ -32,8 +32,12 @@ func (s *MigrateService) BDInfoStatus(seedID string) (map[string]any, int) {
 	return response, 200
 }
 
-func (s *MigrateService) BDInfoRecords(statusFilter string, page int, pageSize int, videoOnly bool) (map[string]any, int) {
-	queryResult, err := processingbdflow.QueryBDInfoRecords(s.repo.DB(), statusFilter, page, pageSize, videoOnly)
+// BDInfoRecords 读取筛选后的 BDInfo 记录，并附加运行中的任务进度。
+func (s *MigrateService) BDInfoRecords(statusFilter string, page int, pageSize int, videoOnly bool, seedID string) (map[string]any, int) {
+	queryResult, err := processingbdflow.QueryBDInfoRecords(s.repo.DB(), statusFilter, page, pageSize, videoOnly, seedID)
+	if errors.Is(err, processingbdflow.ErrInvalidSeedID) {
+		return map[string]any{"success": false, "message": "种子标识格式无效"}, 400
+	}
 	if err != nil {
 		return map[string]any{"success": false, "message": err.Error()}, 500
 	}

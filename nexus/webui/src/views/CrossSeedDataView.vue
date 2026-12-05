@@ -38,17 +38,6 @@
 
       <el-button
         v-if="isMaintenanceMode"
-        type="info"
-        :icon="Document"
-        title="BDInfo 记录蓝光原盘的播放列表、画面、音轨和字幕规格，适用于蓝光原盘。"
-        @click="openRecordViewDialog"
-        plain
-      >
-        蓝光原盘报告（BDInfo）
-      </el-button>
-
-      <el-button
-        v-if="isMaintenanceMode"
         type="primary"
         :icon="Download"
         @click="openBatchFetchDialog"
@@ -285,7 +274,12 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="type" label="类型" width="100" align="center">
+        <el-table-column
+          prop="type"
+          label="类型"
+          :width="isMaintenanceMode ? 120 : 100"
+          align="center"
+        >
           <template #default="scope">
             <div
               class="mapped-cell"
@@ -294,7 +288,18 @@
                   !isValidFormat(scope.row.type) || !isMapped('type', scope.row.type),
               }"
             >
-              {{ getMappedValue('type', scope.row.type) }}
+              <span class="seed-type">
+                <span class="seed-type-name" :title="getMappedValue('type', scope.row.type)">
+                  {{ getMappedValue('type', scope.row.type) }}
+                </span>
+                <span
+                  v-if="isMaintenanceMode && isBluRayDisc(scope.row.medium, scope.row.title)"
+                  class="seed-disc-label"
+                  title="蓝光原盘"
+                >
+                  原盘
+                </span>
+              </span>
             </div>
           </template>
         </el-table-column>
@@ -434,13 +439,14 @@
               <el-button link :disabled="maintenanceActionBusy" @click="checkMaintenanceRows([row])">
                 检查
               </el-button>
-              <HoldButton
-                :key="JSON.stringify(maintenanceRowIdentity(row))"
-                label="删除"
-                appearance="text"
+              <el-button
+                type="danger"
+                link
                 :disabled="maintenanceActionBusy"
-                @hold="deleteMaintenanceRows([row])"
-              />
+                @click="confirmDeleteMaintenanceRow(row)"
+              >
+                删除
+              </el-button>
             </div>
             <el-button
               v-else
@@ -476,7 +482,16 @@
           <div class="seed-mobile-body">
             <strong>{{ row.subtitle || row.title || row.torrent_id }}</strong>
             <small v-if="row.subtitle && row.title">{{ row.title }}</small>
-            <small>{{ row.nickname || row.site_name }} · #{{ row.torrent_id }}</small>
+            <small class="seed-type seed-mobile-meta">
+              {{ row.nickname || row.site_name }} · #{{ row.torrent_id }}
+              <span
+                v-if="isMaintenanceMode && isBluRayDisc(row.medium, row.title)"
+                class="seed-disc-label"
+                title="蓝光原盘"
+              >
+                原盘
+              </span>
+            </small>
             <p v-if="isMaintenanceMode && row.seeding_status === 'present'" class="seed-presence-ok">
               下载器有记录
             </p>
@@ -491,12 +506,14 @@
               <el-button link :disabled="maintenanceActionBusy" @click="checkMaintenanceRows([row])">
                 检查
               </el-button>
-              <HoldButton
-                label="删除"
-                appearance="text"
+              <el-button
+                type="danger"
+                link
                 :disabled="maintenanceActionBusy"
-                @hold="deleteMaintenanceRows([row])"
-              />
+                @click="confirmDeleteMaintenanceRow(row)"
+              >
+                删除
+              </el-button>
             </div>
           </el-popover>
           <el-button
@@ -574,11 +591,6 @@
       </template>
     </el-dialog>
 
-    <BDInfoRecordsDialog
-      v-if="isMaintenanceMode"
-      v-model="recordDialogVisible"
-      @closed="fetchData"
-    />
 
     <!-- 维护：列表内弹窗编辑（非全页切换） -->
     <div v-if="isMaintenanceMode && maintenanceDialogVisible" class="modal-overlay">
@@ -621,6 +633,15 @@
               >
                 重新拉取数据
               </el-button>
+              <el-button
+                v-if="maintenanceBdinfoSeedId"
+                :icon="Document"
+                plain
+                :disabled="refetching"
+                @click="recordDialogVisible = true"
+              >
+                BDInfo
+              </el-button>
               <el-button type="danger" circle plain @click="closeMaintenanceDialog">X</el-button>
             </div>
           </div>
@@ -638,6 +659,13 @@
         </div>
       </el-card>
     </div>
+
+    <BDInfoRecordsDialog
+      v-if="maintenanceDialogVisible && maintenanceBdinfoSeedId"
+      v-model="recordDialogVisible"
+      :seed-id="maintenanceBdinfoSeedId"
+      :seed-title="prefetchedDbSeedInfo?.data.title || ''"
+    />
 
     <div v-if="isMaintenanceMode && batchFetchDialogVisible" class="modal-overlay">
       <el-card class="batch-fetch-main-card" shadow="always">
@@ -671,12 +699,14 @@ import {
   Search,
   Warning,
 } from '@element-plus/icons-vue'
+import { ElMessageBox } from 'element-plus'
 import HoldButton from '@/components/HoldButton.vue'
 import type { ElTable, ElTree } from 'element-plus'
 import axios from 'axios'
 import BatchFetchPanel from '@/components/BatchFetchPanel.vue'
 import CrossSeedPanel from '@/components/CrossSeedPanel.vue'
 import BDInfoRecordsDialog from '@/components/cross-seed-data/BDInfoRecordsDialog.vue'
+import { isBluRayDisc } from '@/utils/bluray'
 import { useContentFiltersStore } from '@/stores/contentFilters'
 import { useCrossSeedStore } from '@/stores/crossSeed'
 import { useTaskMonitorStore } from '@/stores/taskMonitor'
@@ -783,6 +813,9 @@ interface SourceSiteOption {
 
 interface SeedInfoData extends Record<string, unknown> {
   hash?: string
+  seed_id?: string
+  medium?: string
+  standardized_params?: { medium?: string }
   name?: string
   title?: string
   save_path?: string
@@ -861,6 +894,19 @@ const maintenanceLoading = ref(false)
 const refetching = ref(false)
 let maintenanceRequestVersion = 0
 const prefetchedDbSeedInfo = ref<SeedInfoResponse | undefined>(undefined)
+const maintenanceTargetHash = ref('')
+const maintenanceBdinfoSeedId = computed(() => {
+  const seed = prefetchedDbSeedInfo.value?.data
+  if (!seed?.seed_id) return ''
+  if (
+    maintenanceTargetHash.value &&
+    seed.hash?.toLowerCase() !== maintenanceTargetHash.value.toLowerCase()
+  ) {
+    return ''
+  }
+  const medium = seed.standardized_params?.medium || seed.medium
+  return isBluRayDisc(medium, seed.title || seed.name) ? seed.seed_id : ''
+})
 const sourceSiteOptions = ref<SourceSiteOption[]>([])
 const selectedSourceSite = ref('')
 const sourceTorrentId = ref('')
@@ -1590,7 +1636,12 @@ const applySeedInfo = (seedInfoResult: SeedInfoResponse, rowKey?: string) => {
   crossSeedStore.setTaskId(`seed_maintenance_${idSuffix}_${Date.now()}`)
 }
 
-const openMaintenance = async (opts: { torrentId: string; siteName: string; rowId?: string }) => {
+const openMaintenance = async (opts: {
+  torrentId: string
+  siteName: string
+  rowId?: string
+  hash?: string
+}) => {
   const torrentId = opts.torrentId.trim()
   const siteName = opts.siteName.trim()
   if (!torrentId || !siteName) {
@@ -1599,6 +1650,8 @@ const openMaintenance = async (opts: { torrentId: string; siteName: string; rowI
   }
 
   const requestVersion = ++maintenanceRequestVersion
+  recordDialogVisible.value = false
+  maintenanceTargetHash.value = opts.hash?.trim() || ''
   maintenanceDialogVisible.value = true
   maintenanceLoading.value = true
   refetching.value = false
@@ -1615,9 +1668,9 @@ const openMaintenance = async (opts: { torrentId: string; siteName: string; rowI
       await loadSourceSites()
     }
 
-    const response = await axios.get(
-      `/api/migrate/get_db_seed_info?torrent_id=${encodeURIComponent(torrentId)}&site_name=${encodeURIComponent(siteName)}`,
-    )
+    const params = new URLSearchParams({ torrent_id: torrentId, site_name: siteName })
+    if (opts.hash?.trim()) params.set('hash', opts.hash.trim())
+    const response = await axios.get(`/api/migrate/get_db_seed_info?${params.toString()}`)
     if (requestVersion !== maintenanceRequestVersion) return
     const result = response.data as SeedInfoResponse
     if (!result.success) {
@@ -1648,6 +1701,7 @@ const handleMaintain = (row: SeedParameter) => {
     torrentId: row.torrent_id,
     siteName: row.site_name,
     rowId: row.nickname || String(row.id),
+    hash: row.hash,
   })
 }
 
@@ -1698,6 +1752,8 @@ const refetchSeedInfo = async () => {
 
 const closeMaintenanceDialog = () => {
   maintenanceRequestVersion++
+  recordDialogVisible.value = false
+  maintenanceTargetHash.value = ''
   maintenanceDialogVisible.value = false
   maintenanceLoading.value = false
   refetching.value = false
@@ -1897,6 +1953,30 @@ const checkMaintenanceRows = async (rows: SeedParameter[]) => {
   }
 }
 
+let confirmingMaintenanceDeletion = false
+
+const confirmDeleteMaintenanceRow = async (row: SeedParameter) => {
+  if (confirmingMaintenanceDeletion || maintenanceActionBusy.value) return
+  confirmingMaintenanceDeletion = true
+  try {
+    await ElMessageBox.confirm(
+      `删除「${row.title || '#' + row.torrent_id}」的种子资料？`,
+      '删除种子资料',
+      {
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+        type: 'warning',
+      },
+    )
+  } catch {
+    return
+  } finally {
+    confirmingMaintenanceDeletion = false
+  }
+  await deleteMaintenanceRows([row])
+}
+
 const deleteMaintenanceRows = async (rows: SeedParameter[]) => {
   if (!isMaintenanceMode.value || maintenanceActionBusy.value || !rows.length) return
   const items = rows.map(maintenanceRowIdentity)
@@ -1933,9 +2013,6 @@ const handleFetchCompleted = async () => {
   await fetchData()
 }
 
-const openRecordViewDialog = () => {
-  recordDialogVisible.value = true
-}
 
 const refreshCurrentView = async () => {
   if (isMaintenanceMode.value && maintenanceDialogVisible.value && prefetchedDbSeedInfo.value) {
@@ -2285,9 +2362,8 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
-.table-container .seed-row-actions :deep(.el-button),
-.table-container .seed-row-actions :deep(.star-hold) {
-  --star-hold-size: 14px;
+.table-container .seed-row-actions :deep(.el-button) {
+
   height: 14px;
   padding: 0 4px;
   font-size: 12px;
@@ -2297,8 +2373,7 @@ onUnmounted(() => {
   flex-direction: column;
 }
 
-.mobile-action-menu :deep(.el-button),
-.mobile-action-menu :deep(.star-hold) {
+.mobile-action-menu :deep(.el-button) {
   width: 100%;
   min-height: 44px;
 }
@@ -2306,6 +2381,31 @@ onUnmounted(() => {
 .mapped-cell {
   text-align: center;
   line-height: 1.4;
+}
+
+.seed-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.seed-type-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.seed-disc-label {
+  flex-shrink: 0;
+  color: var(--el-text-color-secondary);
+  font-size: 0.75rem;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.seed-mobile-meta {
+  flex-wrap: wrap;
 }
 
 .mapped-cell.invalid-value {

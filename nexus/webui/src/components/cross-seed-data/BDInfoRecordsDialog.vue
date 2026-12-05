@@ -1,285 +1,76 @@
 <template>
-  <!-- 处理记录查看弹窗 -->
-  <div v-if="visible" class="modal-overlay">
-    <el-card class="record-view-card" shadow="always">
-      <div class="record-view-content">
-        <!-- 自定义标签导航 -->
-        <div class="record-tabs-header">
-          <div class="record-tabs-nav">
-            <div class="tab-item active">BDInfo获取记录</div>
-          </div>
-          <div class="record-close-btn">
-            <el-button type="danger" circle @click="close" plain>X</el-button>
-          </div>
+  <el-dialog
+    v-model="visible"
+    title="蓝光原盘报告（BDInfo）"
+    :z-index="2100"
+    width="min(740px, calc(100vw - 24px))"
+    append-to-body
+  >
+    <div v-loading="loading" class="bdinfo-content" :aria-busy="loading">
+      <p class="bdinfo-seed-title">{{ record?.title || seedTitle }}</p>
+      <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon />
+      <template v-if="record">
+        <div class="bdinfo-summary">
+          <span>{{ record.nickname || record.site_name }}</span>
+          <el-tag :type="statusType" size="small" effect="plain">{{ statusLabel }}</el-tag>
         </div>
-
-        <!-- 隐藏默认头部的标签页 -->
-        <el-tabs model-value="bdinfo" type="border-card" class="record-tabs" :show-header="false">
-          <!-- BDInfo获取记录标签页 -->
-          <el-tab-pane label="BDInfo获取记录" name="bdinfo">
-            <template #label>
-              <span>BDInfo获取记录</span>
-            </template>
-            <div class="tab-header">
-              <div class="bdinfo-filter-controls">
-                <!-- BDInfo状态筛选 -->
-                <el-radio-group
-                  v-model="bdinfoStatusFilter"
-                  @change="handleBDInfoStatusChange"
-                  size="small"
-                >
-                  <el-radio-button label="">全部</el-radio-button>
-                  <el-radio-button label="processing">获取中</el-radio-button>
-                  <el-radio-button label="completed">已完成</el-radio-button>
-                  <el-radio-button label="failed">失败</el-radio-button>
-                </el-radio-group>
-              </div>
-              <div class="tab-controls">
-                <!-- 强制自动刷新状态显示 -->
-                <el-button type="success" size="small" disabled> 自动刷新中 </el-button>
-              </div>
-            </div>
-
-            <!-- BDInfo记录表格 -->
-            <div class="bdinfo-records-table-container" v-if="bdinfoRecords.length > 0">
-              <el-table :data="bdinfoRecords" style="width: 100%" size="small" stripe>
-                <el-table-column prop="title" label="种子标题" show-overflow-tooltip />
-                <el-table-column prop="nickname" label="站点" width="100" align="center">
-                  <template #default="scope">
-                    <div class="mapped-cell">{{ scope.row.nickname }}</div>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="seed_id" label="种子ID" width="60" align="center">
-                  <template #default="scope">
-                    <span>{{ scope.row.seed_id.split('_')[1] }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="mediainfo_status" label="状态" width="80" align="center">
-                  <template #default="scope">
-                    <el-tag :type="getBDInfoStatusType(scope.row.mediainfo_status)" size="small">
-                      {{ getBDInfoStatusText(scope.row.mediainfo_status) }}
-                    </el-tag>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="bdinfo_started_at" label="开始时间" width="140" align="center">
-                  <template #default="scope">
-                    <span v-if="scope.row.bdinfo_started_at" class="datetime-cell">
-                      {{ formatDateTime(scope.row.bdinfo_started_at) }}
-                    </span>
-                    <span v-else>-</span>
-                  </template>
-                </el-table-column>
-                <el-table-column prop="duration" label="耗时" width="80" align="center">
-                  <template #default="scope">
-                    <span
-                      v-if="
-                        scope.row.mediainfo_status === 'processing_bdinfo' && scope.row.progress_info
-                      "
-                    >
-                      {{ scope.row.progress_info.elapsed_time }}
-                    </span>
-                    <span v-else>{{ calculateDuration(scope.row) }}</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="剩余时间" width="100" align="center">
-                  <template #default="scope">
-                    <span
-                      v-if="
-                        scope.row.mediainfo_status === 'processing_bdinfo' &&
-                        scope.row.progress_info &&
-                        scope.row.progress_info.remaining_time
-                      "
-                    >
-                      {{ scope.row.progress_info.remaining_time }}
-                    </span>
-                    <span v-else>-</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="进度" width="100" align="center">
-                  <template #default="scope">
-                    <div
-                      v-if="
-                        scope.row.mediainfo_status === 'processing_bdinfo' && scope.row.progress_info
-                      "
-                      style="text-align: center"
-                    >
-                      <el-progress
-                        :percentage="scope.row.progress_info?.progress_percent || 0"
-                        :status="
-                          (scope.row.progress_info?.progress_percent || 0) === 100 ? 'success' : ''
-                        "
-                        :stroke-width="6"
-                        :show-text="false"
-                      />
-                      <div style="font-size: 12px; margin-top: 4px; color: var(--star-muted)">
-                        {{ scope.row.progress_info?.progress_percent || 0 }}%
-                      </div>
-                    </div>
-                    <div
-                      v-else-if="scope.row.mediainfo_status === 'completed'"
-                      style="text-align: center"
-                    >
-                      <el-progress
-                        :percentage="100"
-                        status="success"
-                        :stroke-width="6"
-                        :show-text="false"
-                      />
-                      <div style="font-size: 12px; margin-top: 4px; color: var(--star-muted)">100%</div>
-                    </div>
-                    <span v-else>-</span>
-                  </template>
-                </el-table-column>
-                <el-table-column label="操作" width="80" align="center">
-                  <template #default="scope">
-                    <el-button size="small" type="primary" @click="viewBDInfoDetails(scope.row)">
-                      详情
-                    </el-button>
-                    <el-button
-                      v-if="shouldShowRetryButton(scope.row)"
-                      size="small"
-                      type="warning"
-                      @click="retryBDInfo(scope.row)"
-                      style="margin-left: 0"
-                      :loading="retryingSeeds.has(scope.row.seed_id)"
-                    >
-                      重试
-                    </el-button>
-                  </template>
-                </el-table-column>
-              </el-table>
-            </div>
-
-            <!-- 无BDInfo记录时的显示 -->
-            <div v-if="bdinfoRecords.length === 0 && !bdinfoRecordsLoading" class="no-records">
-              <el-empty description="暂无BDInfo获取记录" />
-            </div>
-          </el-tab-pane>
-        </el-tabs>
-      </div>
-    </el-card>
-  </div>
-
-  <!-- BDInfo详情查看弹窗 -->
-  <div v-if="bdinfoDetailDialogVisible" class="modal-overlay">
-    <el-card class="bdinfo-detail-card" shadow="always">
-      <template #header>
-        <div class="modal-header">
-          <span>BDInfo详情 - {{ selectedBDInfoRecord?.title }}</span>
-          <el-button type="danger" circle @click="closeBDInfoDetailDialog" plain>X</el-button>
-        </div>
+        <el-progress
+          v-if="record.progress_info?.progress_percent != null"
+          :percentage="Math.min(100, Math.max(0, record.progress_info.progress_percent))"
+          :stroke-width="5"
+        />
+        <p v-if="record.progress_info?.remaining_time" class="bdinfo-muted">
+          预计剩余 {{ record.progress_info.remaining_time }}
+        </p>
+        <dl v-if="record.bdinfo_started_at || record.bdinfo_completed_at" class="bdinfo-timestamps">
+          <div v-if="record.bdinfo_started_at">
+            <dt>开始</dt>
+            <dd>{{ formatTime(record.bdinfo_started_at) }}</dd>
+          </div>
+          <div v-if="record.bdinfo_completed_at">
+            <dt>完成</dt>
+            <dd>{{ formatTime(record.bdinfo_completed_at) }}</dd>
+          </div>
+        </dl>
+        <el-alert
+          v-if="record.bdinfo_error"
+          :title="record.bdinfo_error"
+          type="warning"
+          :closable="false"
+          show-icon
+        />
+        <el-input
+          v-if="report"
+          :model-value="report"
+          type="textarea"
+          :rows="12"
+          aria-label="BDInfo 报告内容"
+          readonly
+          resize="none"
+        />
       </template>
-      <div class="bdinfo-detail-content">
-        <el-descriptions :column="2" border>
-          <el-descriptions-item label="种子标题">
-            {{ selectedBDInfoRecord?.title }}
-          </el-descriptions-item>
-          <el-descriptions-item label="站点">
-            {{ selectedBDInfoRecord?.nickname }}
-          </el-descriptions-item>
-          <el-descriptions-item label="状态">
-            <el-tag
-              :type="getBDInfoStatusType(selectedBDInfoRecord?.mediainfo_status)"
-              size="small"
-            >
-              {{ getBDInfoStatusText(selectedBDInfoRecord?.mediainfo_status) }}
-            </el-tag>
-          </el-descriptions-item>
-          <el-descriptions-item label="任务ID">
-            <div v-if="selectedBDInfoRecord?.bdinfo_task_id" class="task-id-cell">
-              <span>{{ selectedBDInfoRecord.bdinfo_task_id }}</span>
-              <el-button
-                type="text"
-                size="small"
-                @click="copyToClipboard(selectedBDInfoRecord.bdinfo_task_id)"
-                style="margin-left: 5px; padding: 0"
-              >
-                <el-icon><CopyDocument /></el-icon>
-              </el-button>
-            </div>
-            <span v-else>-</span>
-          </el-descriptions-item>
-          <el-descriptions-item label="开始时间">
-            <span class="datetime-cell">
-              {{
-                selectedBDInfoRecord?.bdinfo_started_at
-                  ? formatDateTime(selectedBDInfoRecord.bdinfo_started_at)
-                  : '-'
-              }}
-            </span>
-          </el-descriptions-item>
-          <el-descriptions-item label="完成时间">
-            <span class="datetime-cell">
-              {{
-                selectedBDInfoRecord?.bdinfo_completed_at
-                  ? formatDateTime(selectedBDInfoRecord.bdinfo_completed_at)
-                  : '-'
-              }}
-            </span>
-          </el-descriptions-item>
-          <el-descriptions-item label="耗时">
-            {{ calculateDuration(selectedBDInfoRecord) }}
-          </el-descriptions-item>
-          <el-descriptions-item label="是否为BDInfo">
-            <el-tag :type="selectedBDInfoRecord?.is_bdinfo ? 'success' : 'info'" size="small">
-              {{ selectedBDInfoRecord?.is_bdinfo ? '是' : '否' }}
-            </el-tag>
-          </el-descriptions-item>
-        </el-descriptions>
-
-        <!-- 错误信息 -->
-        <div v-if="selectedBDInfoRecord?.bdinfo_error" class="error-section">
-          <h4 style="margin: 15px 0 10px 0; color: var(--star-danger)">错误信息</h4>
-          <el-alert
-            :title="selectedBDInfoRecord.bdinfo_error"
-            type="error"
-            :closable="false"
-            show-icon
-          />
-        </div>
-
-        <!-- MediaInfo/BDInfo内容 -->
-        <div v-if="selectedBDInfoRecord?.mediainfo" class="mediainfo-section">
-          <h4 style="margin: 15px 0 10px 0; color: var(--star-muted)">
-            {{ selectedBDInfoRecord?.is_bdinfo ? 'BDInfo' : 'MediaInfo' }} 内容
-          </h4>
-          <el-input
-            type="textarea"
-            :model-value="selectedBDInfoRecord.mediainfo"
-            :rows="15"
-            class="code-font"
-            readonly
-          />
-          <div style="margin-top: 10px; text-align: right">
-            <el-button
-              type="primary"
-              size="small"
-              @click="copyToClipboard(selectedBDInfoRecord.mediainfo)"
-            >
-              复制内容
-            </el-button>
-          </div>
-        </div>
-      </div>
-      <div class="bdinfo-detail-footer">
-        <el-button @click="closeBDInfoDetailDialog">关闭</el-button>
-      </div>
-    </el-card>
-  </div>
+      <el-empty
+        v-else-if="!loading && !loadError"
+        description="这条种子暂无 BDInfo，可在「媒体信息」里重新获取。"
+        :image-size="64"
+      />
+    </div>
+    <template #footer>
+      <el-button v-if="loadError" :loading="loading" @click="loadRecord">重试读取</el-button>
+      <el-button v-if="canRetry" :loading="retrying" type="warning" plain @click="retryBDInfo">
+        重新获取 BDInfo
+      </el-button>
+      <el-button v-if="report" @click="copyReport">复制报告</el-button>
+      <el-button @click="visible = false">关闭</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue'
-import { CopyDocument } from '@element-plus/icons-vue'
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import axios from 'axios'
-import { useContentFiltersStore } from '@/stores/contentFilters'
-import { ElMessage } from '@/utils/uiNotify'
-
-const visible = defineModel<boolean>({ default: false })
-const contentFiltersStore = useContentFiltersStore()
-const emit = defineEmits<{
-  (e: 'closed'): void
-}>()
+import { redactPrivateText } from '@/utils/publishPresentation'
 
 interface BDInfoRecord {
   seed_id: string
@@ -295,503 +86,185 @@ interface BDInfoRecord {
   is_bdinfo: boolean
   progress_info?: {
     progress_percent?: number
-    elapsed_time?: string
     remaining_time?: string
     last_progress_update?: string
   }
 }
 
-const bdinfoRecords = ref<BDInfoRecord[]>([])
-const bdinfoRecordsLoading = ref(false)
-const bdinfoStatusFilter = ref('') // BDInfo状态筛选
-const bdinfoDetailDialogVisible = ref(false)
-const selectedBDInfoRecord = ref<BDInfoRecord | null>(null)
-const retryingSeeds = ref<Set<string>>(new Set()) // 正在重试的种子ID集合
+const props = defineProps<{ seedId: string; seedTitle: string }>()
+const visible = defineModel<boolean>({ default: false })
+const record = ref<BDInfoRecord>()
+const loading = ref(false)
+const loadError = ref('')
+const retrying = ref(false)
+let request: { controller: AbortController; pending: boolean } | undefined
+let refreshTimer: ReturnType<typeof setTimeout> | undefined
 
-const bdinfoRefreshTimer = ref<ReturnType<typeof setInterval> | null>(null)
-const BDINFO_REFRESH_INTERVAL = 5000 // 5秒刷新一次
-
-const close = () => {
-  visible.value = false
+const status = computed(() => record.value?.mediainfo_status || '')
+const statusLabels: Record<string, string> = {
+  queued: '等待中',
+  processing: '获取中',
+  processing_bdinfo: '获取中',
+  completed: '已完成',
+  failed: '失败',
 }
+const statusLabel = computed(() => statusLabels[status.value] || '待确认')
+const isActive = computed(() => ['queued', 'processing', 'processing_bdinfo'].includes(status.value))
+const statusType = computed(() => {
+  if (status.value === 'failed') return 'danger'
+  if (status.value === 'completed') return 'success'
+  return isActive.value ? 'warning' : 'info'
+})
+const report = computed(() => (record.value?.is_bdinfo ? record.value.mediainfo : '') || '')
 
-watch(visible, async (isOpen, wasOpen) => {
-  if (isOpen && !wasOpen) {
-    await refreshBDInfoRecords()
-    startBDInfoAutoRefresh()
-    return
-  }
+const canRetry = computed(() => {
+  const current = record.value
+  if (!current?.bdinfo_task_id) return false
+  if (current.mediainfo_status === 'failed') return true
+  if (current.mediainfo_status !== 'processing_bdinfo') return false
+  if (!current.bdinfo_started_at) return true
 
-  if (!isOpen && wasOpen) {
-    stopBDInfoAutoRefresh()
-    bdinfoDetailDialogVisible.value = false
-    selectedBDInfoRecord.value = null
-    emit('closed')
-  }
+  const minutesSince = (value: string) => (Date.now() - new Date(value).getTime()) / 60000
+  if (!(minutesSince(current.bdinfo_started_at) > 30)) return false
+  const progress = current.progress_info
+  if (!progress?.progress_percent) return true
+  const allowedMinutes = progress.progress_percent < 10 ? 15 : progress.progress_percent < 50 ? 10 : 5
+  return Boolean(progress.last_progress_update && minutesSince(progress.last_progress_update) > allowedMinutes)
 })
 
-const handleBDInfoStatusChange = async (value: string) => {
-  bdinfoStatusFilter.value = value
-  await refreshBDInfoRecords()
+const formatTime = (text: string) => {
+  const date = new Date(text)
+  return Number.isNaN(date.getTime()) ? text : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-const refreshBDInfoRecords = async () => {
-  bdinfoRecordsLoading.value = true
+const loadRecord = async () => {
+  const session = request
+  if (!session || session.pending) return
+  session.pending = true
+  clearTimeout(refreshTimer)
+  const { signal } = session.controller
+  const seedId = props.seedId
+  loading.value = !record.value
+  loadError.value = ''
   try {
-    await contentFiltersStore.load()
-    const params = new URLSearchParams({
-      status_filter: bdinfoStatusFilter.value,
-    })
-    contentFiltersStore.appendQuery(params)
-
-    const existingProgressInfo = new Map<string, NonNullable<BDInfoRecord['progress_info']>>()
-    for (const record of bdinfoRecords.value) {
-      if (record.mediainfo_status === 'processing_bdinfo' && record.progress_info) {
-        existingProgressInfo.set(record.seed_id, record.progress_info)
-      }
+    const { data } = await axios.get<{ success: boolean; data?: BDInfoRecord[]; message?: string }>(
+      '/api/migrate/bdinfo_records',
+      { params: { seed_id: seedId }, signal },
+    )
+    if (signal.aborted) return
+    if (!data.success) throw new Error(data.message || '获取 BDInfo 失败')
+    record.value = data.data?.find((entry) => entry.seed_id === seedId)
+  } catch (error) {
+    if (!signal.aborted) {
+      loadError.value = redactPrivateText(error instanceof Error ? error.message : '获取 BDInfo 失败')
     }
-
-    const response = await axios.get(`/api/migrate/bdinfo_records?${params.toString()}`)
-    const result = response.data
-
-    if (result.success) {
-      const newRecords: BDInfoRecord[] = result.data || []
-      for (const newRecord of newRecords) {
-        if (
-          newRecord.mediainfo_status === 'processing_bdinfo' &&
-          existingProgressInfo.has(newRecord.seed_id)
-        ) {
-          newRecord.progress_info = existingProgressInfo.get(newRecord.seed_id)
-        }
-      }
-      bdinfoRecords.value = newRecords
-
-      const progressPromises: Array<Promise<void>> = []
-      for (const record of bdinfoRecords.value) {
-        if (record.mediainfo_status === 'processing_bdinfo' && record.bdinfo_task_id) {
-          progressPromises.push(
-            (async () => {
-              try {
-                const progressResponse = await axios.get(`/api/migrate/bdinfo_status/${record.seed_id}`)
-                const progressResult = progressResponse.data
-                if (progressResult.task_status && progressResult.progress_info) {
-                  record.progress_info = progressResult.progress_info
-                }
-              } catch (error) {
-                console.error(`获取BDInfo进度失败: ${record.seed_id}`, error)
-              }
-            })(),
-          )
-        }
-      }
-
-      await Promise.all(progressPromises)
-      return
-    }
-
-    ElMessage.error(result.message || '获取BDInfo记录失败')
-  } catch (error: unknown) {
-    console.error('获取BDInfo记录时出错:', error)
-    const message = error instanceof Error ? error.message : '网络错误'
-    ElMessage.error(message)
   } finally {
-    bdinfoRecordsLoading.value = false
-  }
-}
-
-const startBDInfoAutoRefresh = () => {
-  stopBDInfoAutoRefresh()
-  bdinfoRefreshTimer.value = setInterval(async () => {
-    if (!visible.value) {
-      stopBDInfoAutoRefresh()
-      return
-    }
-    await refreshBDInfoRecords()
-  }, BDINFO_REFRESH_INTERVAL)
-}
-
-const stopBDInfoAutoRefresh = () => {
-  if (bdinfoRefreshTimer.value) {
-    clearInterval(bdinfoRefreshTimer.value)
-    bdinfoRefreshTimer.value = null
-  }
-}
-
-const getBDInfoStatusType = (status?: string) => {
-  switch (status) {
-    case 'queued':
-      return 'info'
-    case 'processing_bdinfo':
-    case 'processing':
-      return 'warning'
-    case 'completed':
-      return 'success'
-    case 'failed':
-      return 'danger'
-    default:
-      return 'info'
-  }
-}
-
-const getBDInfoStatusText = (status?: string) => {
-  switch (status) {
-    case 'queued':
-      return '等待中'
-    case 'processing_bdinfo':
-    case 'processing':
-      return '获取中'
-    case 'completed':
-      return '已完成'
-    case 'failed':
-      return '失败'
-    default:
-      return '未知'
-  }
-}
-
-const formatDateTime = (dateString: string) => {
-  if (!dateString) return ''
-
-  try {
-    const date = new Date(dateString)
-    if (isNaN(date.getTime())) return dateString
-
-    const year = date.getFullYear()
-    const month = String(date.getMonth() + 1).padStart(2, '0')
-    const day = String(date.getDate()).padStart(2, '0')
-    const hours = String(date.getHours()).padStart(2, '0')
-    const minutes = String(date.getMinutes()).padStart(2, '0')
-    const seconds = String(date.getSeconds()).padStart(2, '0')
-    return `${year}-${month}-${day}\n${hours}:${minutes}:${seconds}`
-  } catch {
-    return dateString
-  }
-}
-
-const calculateDuration = (record: BDInfoRecord | null | undefined) => {
-  if (!record?.bdinfo_started_at) return '-'
-
-  const start = new Date(record.bdinfo_started_at)
-  const end = record.bdinfo_completed_at ? new Date(record.bdinfo_completed_at) : new Date()
-  const diff = end.getTime() - start.getTime()
-
-  if (diff < 0) return '-'
-  if (diff < 60000) return `${Math.floor(diff / 1000)}秒`
-  if (diff < 3600000) return `${Math.floor(diff / 60000)}分钟`
-  return `${Math.floor(diff / 3600000)}小时`
-}
-
-const copyToClipboard = async (text?: string) => {
-  if (!text) return
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success('已复制到剪贴板')
-  } catch {
-    ElMessage.error('复制失败')
-  }
-}
-
-const viewBDInfoDetails = (record: BDInfoRecord) => {
-  selectedBDInfoRecord.value = record || null
-  bdinfoDetailDialogVisible.value = true
-}
-
-const closeBDInfoDetailDialog = () => {
-  bdinfoDetailDialogVisible.value = false
-  selectedBDInfoRecord.value = null
-}
-
-const isTaskStuck = (record: BDInfoRecord) => {
-  if (!record.bdinfo_started_at) return true
-
-  const startTime = new Date(record.bdinfo_started_at)
-  const now = new Date()
-  const runningMinutes = (now.getTime() - startTime.getTime()) / (1000 * 60)
-
-  if (runningMinutes > 30) {
-    if (!record.progress_info || record.progress_info.progress_percent === 0) {
-      return true
-    }
-
-    if (record.progress_info.last_progress_update) {
-      const lastUpdateTime = new Date(record.progress_info.last_progress_update)
-      const stagnantMinutes = (now.getTime() - lastUpdateTime.getTime()) / (1000 * 60)
-
-      if ((record.progress_info.progress_percent || 0) < 10) {
-        return stagnantMinutes > 15
-      }
-      if ((record.progress_info.progress_percent || 0) < 50) {
-        return stagnantMinutes > 10
-      }
-      return stagnantMinutes > 5
+    session.pending = false
+    if (!signal.aborted) {
+      loading.value = false
+      if (isActive.value && !loadError.value) refreshTimer = setTimeout(loadRecord, 5000)
     }
   }
-
-  return false
 }
 
-const shouldShowRetryButton = (record: BDInfoRecord) => {
-  if (record.mediainfo_status === 'failed') {
-    return true
-  }
-  if (record.mediainfo_status === 'processing_bdinfo') {
-    return isTaskStuck(record)
-  }
-  return false
-}
+watch(
+  [visible, () => props.seedId],
+  ([isOpen, seedId], _previous, onCleanup) => {
+    record.value = undefined
+    loading.value = false
+    loadError.value = ''
+    retrying.value = false
+    if (!isOpen || !seedId) return
+    const session = { controller: new AbortController(), pending: false }
+    request = session
+    onCleanup(() => {
+      session.controller.abort()
+      request = undefined
+      clearTimeout(refreshTimer)
+    })
+    void loadRecord()
+  },
+  { immediate: true },
+)
 
-const retryBDInfo = async (record: BDInfoRecord) => {
+const retryBDInfo = async () => {
+  const session = request
+  const seedId = record.value?.seed_id
+  if (!session || !seedId || seedId !== props.seedId || retrying.value) return
+  const { signal } = session.controller
+  retrying.value = true
   try {
-    retryingSeeds.value.add(record.seed_id)
-
     try {
-      await axios.post('/api/migrate/cleanup_bdinfo_process', {
-        seed_id: record.seed_id,
-      })
-    } catch (error) {
-      console.warn('清理进程失败:', error)
+      await axios.post('/api/migrate/cleanup_bdinfo_process', { seed_id: seedId })
+    } catch {
+      // 重试接口仍会核对这条种子的任务状态。
     }
-
-    const response = await axios.post('/api/migrate/restart_bdinfo', {
-      seed_id: record.seed_id,
-    })
-    const result = response.data
-
-    if (result.success) {
-      ElMessage.success('BDInfo重新获取任务已启动')
-      await refreshBDInfoRecords()
-      startBDInfoAutoRefresh()
-      return
+    const { data } = await axios.post('/api/migrate/restart_bdinfo', { seed_id: seedId })
+    if (signal.aborted) return
+    if (!data.success) throw new Error(data.message || '启动 BDInfo 失败')
+    ElMessage.success('已开始重新获取 BDInfo')
+    await loadRecord()
+  } catch (error) {
+    if (!signal.aborted) {
+      ElMessage.error(redactPrivateText(error instanceof Error ? error.message : '启动 BDInfo 失败'))
     }
-
-    ElMessage.error(result.message || '启动BDInfo重新获取失败')
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : '网络错误'
-    ElMessage.error(message)
   } finally {
-    retryingSeeds.value.delete(record.seed_id)
+    if (!signal.aborted) retrying.value = false
   }
 }
 
-onUnmounted(() => {
-  stopBDInfoAutoRefresh()
-})
+const copyReport = async () => {
+  if (!report.value) return
+  try {
+    await navigator.clipboard.writeText(report.value)
+    ElMessage.success('已复制报告')
+  } catch {
+    ElMessage.error('复制失败，可在报告中选中文字复制')
+  }
+}
 </script>
 
-<style scoped lang="scss">
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: rgb(3 5 12 / 74%);
+<style scoped>
+.bdinfo-content {
+  display: grid;
+  gap: 12px;
+  min-height: 88px;
+  max-height: 62dvh;
+  overflow: auto;
+}
+
+.bdinfo-seed-title {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bdinfo-summary,
+.bdinfo-timestamps {
   display: flex;
-  justify-content: center;
+  flex-wrap: wrap;
   align-items: center;
-  z-index: 2000;
-}
-
-.record-view-card {
-  width: min(1200px, calc(100vw - 32px));
-  height: min(800px, calc(100dvh - 32px));
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-:deep(.record-view-card .el-card__body) {
-  padding: 0;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  min-height: 0;
-}
-
-.record-view-content {
-  flex: 1;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  overflow-x: hidden;
-}
-
-.no-records {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.mapped-cell {
-  text-align: center;
-  line-height: 1.4;
-}
-
-.datetime-cell {
-  white-space: pre-line;
-  line-height: 1.2;
-}
-
-.record-tabs {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  overflow: hidden;
-}
-
-.record-tabs :deep(.el-tabs__content) {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  padding: 15px;
-  overflow: hidden;
-}
-
-.record-tabs :deep(.el-tab-pane) {
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.bdinfo-records-table-container {
-  flex: 1;
-  overflow-y: auto;
-  width: 100%;
-  margin-top: 10px;
-
-  &::-webkit-scrollbar {
-    width: 8px;
-  }
-  &::-webkit-scrollbar-track {
-    background: var(--star-surface);
-    border-radius: 4px;
-  }
-  &::-webkit-scrollbar-thumb {
-    background: var(--star-border);
-    border-radius: 4px;
-  }
-  &::-webkit-scrollbar-thumb:hover {
-    background: var(--star-muted);
-  }
-}
-
-.bdinfo-filter-controls {
-  margin-bottom: 0;
-}
-
-.tab-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 10px 0;
-}
-
-.tab-controls {
-  display: flex;
   gap: 10px;
 }
 
-.record-tabs-header {
+.bdinfo-timestamps,
+.bdinfo-muted {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--el-text-color-secondary);
+}
+
+.bdinfo-timestamps div {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-bottom: 1px solid var(--star-border);
-}
-
-.record-tabs-nav {
-  min-width: 0;
-  display: flex;
-  gap: 20px;
-}
-
-.tab-item {
-  padding: 8px 16px;
-  cursor: pointer;
-  border-bottom: 2px solid transparent;
-  color: var(--star-muted);
-  font-weight: 500;
-  transition: all 0.3s ease;
-}
-
-.tab-item:hover {
-  color: var(--star-accent);
-}
-
-.tab-item.active {
-  color: var(--star-accent);
-  border-bottom-color: var(--star-accent);
-}
-
-.record-close-btn {
-  flex-shrink: 0;
-}
-
-.record-tabs :deep(.el-tabs__header) {
-  display: none;
-}
-
-.bdinfo-detail-card {
-  width: 900px;
-  max-width: 95vw;
-  max-height: 90dvh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-:deep(.bdinfo-detail-card .el-card__body) {
-  flex: 1;
-  overflow: auto;
-}
-
-.bdinfo-detail-content {
-  flex: 1;
-  overflow: auto;
-}
-
-.bdinfo-detail-footer {
-  padding-top: 10px;
-  display: flex;
-  justify-content: flex-end;
-}
-
-.task-id-cell {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
 }
 
-@media (max-width: 768px) {
-  .record-view-card {
-    width: calc(100vw - 16px);
-    max-width: calc(100vw - 16px);
-    height: calc(100dvh - 20px);
-    max-height: calc(100dvh - 20px);
-  }
+.bdinfo-timestamps dd {
+  margin: 0;
+}
 
-  .tab-header {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 8px;
-  }
-
-  .tab-controls {
-    flex-wrap: wrap;
-  }
-
-  .record-tabs-nav {
-    gap: 8px;
-    overflow-x: auto;
-    padding-bottom: 4px;
-  }
-
-  .tab-item {
-    padding: 8px 10px;
-    white-space: nowrap;
-  }
+.bdinfo-content :deep(.el-textarea__inner) {
+  font-family: ui-monospace, monospace;
+  white-space: pre;
 }
 </style>

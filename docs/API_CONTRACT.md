@@ -204,3 +204,10 @@ STARPT 启动后立即检查到期记录，之后每 5 分钟最多检查 50 个
 已有管理员接口 `POST /api/cross-seed-data/recheck-missing` 可以立即触发复核，与后台任务共用互斥控制。返回 `checked`、`found`、`pending_delete`、`unknown` 和 `remaining`。
 
 `GET /api/cross-seed-data` 的 `seeding_status` 字段及同名过滤参数支持 `recorded`、`present`、`missing`、`unknown` 和 `pending_delete`。复核时间为 `seeding_checked_at`，单位为 Unix 毫秒。结果在下载器配置变化或满 24 小时后失效，缓存发现任务时优先显示当前记录。旧 `is_deleted` 字段仍表示缓存关联缺失。
+
+
+## 蓝光原盘报告
+
+单条种子维护使用 `GET /api/migrate/bdinfo_records?seed_id=...` 读取所选记录。`seed_id` 使用种子资料接口返回的标识，包括哈希、种子 ID 和站点。有效的已导入报告与已有 BDInfo 生成任务均可返回。无记录时 `data` 为空数组，无效标识返回 400。原来的不带 `seed_id` 的查询仍支持分页及状态筛选。打开报告只查询资料，重新获取需要用户点击。
+
+单条维护打开记录时，`GET /api/migrate/get_db_seed_info` 可以传入 `hash` 与站点和种子 ID 一起查询。指定的记录不存在时返回 404。保存该条资料时，`POST /api/migrate/update_db_seed_info` 传入 `maintenance_target_hash` 更新同一条记录。资料已移除，或在本次保存的读写期间被其他操作更新时，返回 409。

@@ -2,6 +2,7 @@ package migrationflow
 
 import (
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/pt-nexus/server/internal/platform/logx"
@@ -9,12 +10,34 @@ import (
 	processingpersist "github.com/pt-nexus/server/internal/service/processing/persist"
 	processingshared "github.com/pt-nexus/server/internal/service/processing/shared"
 	publishworkflow "github.com/pt-nexus/server/internal/service/publish/workflow"
+	"gorm.io/gorm"
 )
 
 const dbSeedQueryLogModule = "迁移-种子查询"
 
+// GetDBSeedInfo 按种子编号和站点读取已缓存资料。
 func (s *MigrateService) GetDBSeedInfo(torrentID, siteName, taskID string) (map[string]any, int) {
 	return s.getDBSeedInfo(s.repo, torrentID, siteName, taskID)
+}
+
+// GetDBSeedInfoByHash 按哈希、种子编号和站点读取一条维护资料，缺失时返回 404。
+func (s *MigrateService) GetDBSeedInfoByHash(hash, torrentID, siteName, taskID string) (map[string]any, int) {
+	hash = strings.TrimSpace(hash)
+	torrentID = strings.TrimSpace(torrentID)
+	siteName = strings.TrimSpace(siteName)
+	if hash == "" || torrentID == "" || siteName == "" {
+		return map[string]any{"success": false, "message": "种子哈希、编号和站点不能为空"}, http.StatusBadRequest
+	}
+
+	row, err := s.repo.GetSeedParameterByKey(hash, torrentID, siteName)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return map[string]any{"success": false, "message": "对应的维护记录不存在"}, http.StatusNotFound
+	}
+	if err != nil {
+		logx.Errorf(dbSeedQueryLogModule, "精确查询失败 torrent_id=%s site_name=%s err=%v", torrentID, siteName, err)
+		return map[string]any{"success": false, "message": "数据库读取失败"}, http.StatusInternalServerError
+	}
+	return s.getDBSeedInfo(maintenanceSeedQueryRepo{SeedQueryRepo: s.repo, row: row}, torrentID, siteName, taskID)
 }
 
 // PrepareSeedInfo 在单种转种准备时刷新缺失的 MediaInfo，再返回当前数据库资料。
