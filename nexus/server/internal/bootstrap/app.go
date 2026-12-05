@@ -257,6 +257,7 @@ func NewApp() (*App, error) {
 	tjuptAutomation.Start(context.Background())
 	tjuptFeed.Start(context.Background())
 	go uploadlimiter.Run(context.Background(), cfgManager.Get, siteRepo)
+	go crossSeedService.RunPresenceRechecks(context.Background())
 	return &App{Engine: engine, trackerWorker: trackerService}, nil
 }
 
@@ -353,6 +354,7 @@ func registerRoutes(
 
 		api.GET("/cross-seed-data/unique-paths", crossSeedHandler.UniquePaths)
 		api.GET("/cross-seed-data", crossSeedHandler.Data)
+		api.POST("/cross-seed-data/check", crossSeedHandler.CheckData)
 		api.POST("/cross-seed-data/recheck-missing", crossSeedHandler.RecheckMissing)
 		api.POST("/cross-seed-data/test-no-auth", crossSeedHandler.TestNoAuth)
 		api.GET("/cross-seed-data/test-no-auth", crossSeedHandler.TestNoAuth)

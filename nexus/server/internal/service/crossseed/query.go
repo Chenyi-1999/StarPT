@@ -7,6 +7,7 @@ import (
 	"github.com/pt-nexus/server/internal/repository"
 	processingshared "github.com/pt-nexus/server/internal/service/processing/shared"
 	"github.com/pt-nexus/server/internal/service/reversemapping"
+	"gorm.io/gorm"
 )
 
 var inactiveTorrentStates = []string{"未做种", "已暂停", "已停止", "错误", "等待", "队列"}
@@ -323,43 +324,60 @@ func (s *CrossSeedService) QueryData(params CrossSeedQueryParams) (map[string]an
 	return result, nil
 }
 
+// DeleteCrossSeedData 删除指定的 STARPT 资料记录，按实际删除行数返回。
 func (s *CrossSeedService) DeleteCrossSeedData(payload map[string]any) (map[string]any, int) {
-	if rawItems, ok := payload["items"]; ok {
-		items, ok := rawItems.([]any)
-		if !ok {
-			return map[string]any{"success": false, "error": "items 必须是数组"}, 400
+	rawItems := []any{payload}
+	if raw, ok := payload["items"]; ok {
+		items, ok := raw.([]any)
+		if !ok || len(items) == 0 {
+			return map[string]any{"success": false, "error": "items 必须是非空数组"}, 400
 		}
-		if len(items) == 0 {
-			return map[string]any{"success": false, "error": "项目列表不能为空"}, 400
-		}
-		deletedCount := int64(0)
-		for _, raw := range items {
-			item, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			torrentID := toString(item["torrent_id"], "")
-			siteName := toString(item["site_name"], "")
-			if torrentID == "" || siteName == "" {
-				continue
-			}
-			// Python baseline increments deleted_count per valid item, regardless of DB rows affected.
-			_, _ = s.repo.Exec("DELETE FROM seed_parameters WHERE torrent_id = ? AND site_name = ?", torrentID, siteName)
-			deletedCount++
-		}
-		return map[string]any{"success": true, "message": fmt.Sprintf("成功删除 %d 条数据", deletedCount), "deleted_count": deletedCount}, 200
+		rawItems = items
 	}
 
-	torrentID := toString(payload["torrent_id"], "")
-	siteName := toString(payload["site_name"], "")
-	if torrentID == "" || siteName == "" {
-		return map[string]any{"success": false, "error": "缺少必需参数: 单个删除需要 torrent_id 和 site_name，批量删除需要 items 数组"}, 400
+	items := make([]SeedCheckItem, 0, len(rawItems))
+	for _, raw := range rawItems {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			return map[string]any{"success": false, "error": "删除项格式错误"}, 400
+		}
+		key := SeedCheckItem{
+			TorrentID: strings.TrimSpace(toString(item["torrent_id"], "")),
+			SiteName:  strings.TrimSpace(toString(item["site_name"], "")),
+		}
+		if key.TorrentID == "" || key.SiteName == "" {
+			return map[string]any{"success": false, "error": "删除需要种子 ID 和站点"}, 400
+		}
+		if rawHash, supplied := item["hash"]; supplied {
+			hash, ok := rawHash.(string)
+			key.Hash = strings.TrimSpace(hash)
+			if !ok || key.Hash == "" || len(key.Hash) > 64 {
+				return map[string]any{"success": false, "error": "种子哈希格式错误"}, 400
+			}
+		}
+		items = append(items, key)
 	}
-	_, err := s.repo.Exec("DELETE FROM seed_parameters WHERE torrent_id = ? AND site_name = ?", torrentID, siteName)
+
+	var deletedCount int64
+	err := s.repo.DB().Transaction(func(tx *gorm.DB) error {
+		for _, item := range items {
+			record := item.query(tx)
+			if item.Hash == "" {
+				// 旧客户端以站点和种子 ID 识别资料。
+				record = tx.Table("seed_parameters").Where("torrent_id = ? AND site_name = ?", item.TorrentID, item.SiteName)
+			}
+			result := record.Delete(&map[string]any{})
+			if result.Error != nil {
+				return result.Error
+			}
+			deletedCount += result.RowsAffected
+		}
+		return nil
+	})
 	if err != nil {
-		return map[string]any{"success": false, "error": err.Error()}, 500
+		return map[string]any{"success": false, "error": "删除种子资料失败，请重试"}, 500
 	}
-	return map[string]any{"success": true, "message": fmt.Sprintf("种子数据 %s from %s 已删除", torrentID, siteName)}, 200
+	return map[string]any{"success": true, "message": fmt.Sprintf("成功删除 %d 条资料", deletedCount), "deleted_count": deletedCount}, 200
 }
 
 func buildVideoTypeCondition(field string) string {

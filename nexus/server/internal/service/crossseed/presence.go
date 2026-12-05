@@ -9,14 +9,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/pt-nexus/server/internal/platform/logx"
 	"github.com/pt-nexus/server/internal/service/downloaderclient"
 	"golang.org/x/sync/errgroup"
 	"gorm.io/gorm/clause"
 )
 
 const (
-	presenceBatchSize = 50
-	presenceTTL       = 24 * time.Hour
+	presenceBatchSize         = 50
+	presenceTTL               = 24 * time.Hour
+	presenceRecheckInterval   = 5 * time.Minute
+	presenceUnknownRetry      = 15 * time.Minute
+	presenceConfirmedRefresh  = 12 * time.Hour
+	presenceRecheckTimeout    = 60 * time.Second
+	presenceAutoLookupTimeout = 45 * time.Second
 )
 
 type seedPresenceRecord struct {
@@ -91,6 +97,32 @@ func readPresenceDownloaders(config map[string]any) presenceDownloaders {
 
 // RecheckMissingSeedRecords 用两次独立下载器查询复核缓存未匹配的种子。本方法只更新复核分类。
 func (s *CrossSeedService) RecheckMissingSeedRecords(ctx context.Context) (map[string]any, int) {
+	return s.recheckMissingSeedRecords(ctx, time.Time{})
+}
+
+// RunPresenceRechecks 立即复核一批到期记录，之后定期重查，直至上下文取消。
+// 仅查询下载器并更新复核台账，与手动复核互斥。
+func (s *CrossSeedService) RunPresenceRechecks(ctx context.Context) {
+	ticker := time.NewTicker(presenceRecheckInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		result, status := s.recheckMissingSeedRecords(ctx, time.Now())
+		if status >= http.StatusInternalServerError && ctx.Err() == nil {
+			logx.Warnf("做种记录复核", "后台复核失败，下个周期重试：%v", result["error"])
+		} else if status == http.StatusOK && result["checked"] != 0 {
+			logx.Infof("做种记录复核", "后台已复核 %v 条，已找到 %v 条，待删除 %v 条，未确认 %v 条",
+				result["checked"], result["found"], result["pending_delete"], result["unknown"])
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+// recheckMissingSeedRecords 复用手动和后台复核流程。后台只检查指定时间前到期的记录。
+func (s *CrossSeedService) recheckMissingSeedRecords(ctx context.Context, dueAt time.Time) (map[string]any, int) {
 	if s.presenceConfig == nil {
 		return presenceRecheckError("做种记录复核尚未初始化", http.StatusServiceUnavailable)
 	}
@@ -98,15 +130,18 @@ func (s *CrossSeedService) RecheckMissingSeedRecords(ctx context.Context) (map[s
 		return presenceRecheckError("正在复核做种记录，请稍后再试", http.StatusConflict)
 	}
 	defer s.presenceRecheckMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, presenceRecheckTimeout)
 	defer cancel()
 	root := s.presenceConfig()
 	scope := downloaderPresenceScope(root)
-	downloaders := readPresenceDownloaders(root)
-	hashes, remaining, err := s.presenceCandidates(ctx, scope)
+	hashes, remaining, err := s.presenceCandidates(ctx, scope, dueAt)
 	if err != nil {
 		return presenceRecheckError("读取待复核种子失败", http.StatusInternalServerError)
 	}
+	if len(hashes) == 0 {
+		return map[string]any{"success": true, "checked": 0, "found": 0, "pending_delete": 0, "unknown": 0, "remaining": remaining}, http.StatusOK
+	}
+	downloaders := readPresenceDownloaders(root)
 	probe := make([]string, 0, len(hashes))
 	for _, hash := range hashes {
 		if decoded, err := hex.DecodeString(hash); err == nil && len(decoded) == 20 {
@@ -117,14 +152,21 @@ func (s *CrossSeedService) RecheckMissingSeedRecords(ctx context.Context) (map[s
 	if err != nil {
 		return presenceRecheckError("读取历史下载器记录失败", http.StatusInternalServerError)
 	}
-	first, firstComplete := lookupSeedPresence(ctx, downloaders, probe)
+	lookupCtx := ctx
+	if !dueAt.IsZero() {
+		// 给保存未确认结果留出时间，避免慢连接反复占用下一批。
+		var stopLookup context.CancelFunc
+		lookupCtx, stopLookup = context.WithTimeout(ctx, presenceAutoLookupTimeout)
+		defer stopLookup()
+	}
+	first, firstComplete := lookupSeedPresence(lookupCtx, downloaders, probe)
 	retry := make([]string, 0, len(probe))
 	for _, hash := range probe {
 		if !first[hash] {
 			retry = append(retry, hash)
 		}
 	}
-	second, secondComplete := lookupSeedPresence(ctx, downloaders, retry)
+	second, secondComplete := lookupSeedPresence(lookupCtx, downloaders, retry)
 	if ctx.Err() != nil {
 		return presenceRecheckError("下载器复核超时，请重试", http.StatusGatewayTimeout)
 	}
@@ -148,14 +190,12 @@ func (s *CrossSeedService) RecheckMissingSeedRecords(ctx context.Context) (map[s
 		counts[status]++
 		records = append(records, seedPresenceRecord{Hash: hash, Scope: scope, Status: status, CheckedAt: now})
 	}
-	if len(records) != 0 {
-		err := s.repo.DB().WithContext(ctx).Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "hash"}},
-			UpdateAll: true,
-		}).Create(&records).Error
-		if err != nil {
-			return presenceRecheckError("保存做种复核结果失败", http.StatusInternalServerError)
-		}
+	err = s.repo.DB().WithContext(ctx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "hash"}},
+		UpdateAll: true,
+	}).Create(&records).Error
+	if err != nil {
+		return presenceRecheckError("保存做种复核结果失败", http.StatusInternalServerError)
 	}
 	return map[string]any{
 		"success": true, "checked": len(hashes), "found": counts["present"],
@@ -167,8 +207,8 @@ func presenceRecheckError(message string, status int) (map[string]any, int) {
 	return map[string]any{"success": false, "error": message}, status
 }
 
-// presenceCandidates 以哈希去重，让连续复核优先处理最久没有检查的缓存缺口。
-func (s *CrossSeedService) presenceCandidates(ctx context.Context, scope string) ([]string, int64, error) {
+// presenceCandidates 按哈希去重并优先选择未复核、最久未复核的缓存缺口。手动复核传零时间。
+func (s *CrossSeedService) presenceCandidates(ctx context.Context, scope string, dueAt time.Time) ([]string, int64, error) {
 	query := `
 		FROM seed_parameters sp LEFT JOIN cross_seed_presence cp ON cp.hash = LOWER(TRIM(sp.hash)) AND cp.scope = ?
 		LEFT JOIN (
@@ -176,10 +216,17 @@ func (s *CrossSeedService) presenceCandidates(ctx context.Context, scope string)
 		) live ON live.hash = LOWER(TRIM(sp.hash))
 		WHERE TRIM(COALESCE(sp.hash, '')) <> '' AND live.hash IS NULL
 	`
+	args := []any{scope}
+	if !dueAt.IsZero() {
+		query += ` AND (cp.checked_at IS NULL
+			OR (cp.status = 'unknown' AND cp.checked_at <= ?)
+			OR (cp.status <> 'unknown' AND cp.checked_at <= ?))`
+		args = append(args, dueAt.Add(-presenceUnknownRetry).UnixMilli(), dueAt.Add(-presenceConfirmedRefresh).UnixMilli())
+	}
 	db := s.repo.DB().WithContext(ctx)
 	var rows []struct{ Hash string }
 	err := db.Raw("SELECT LOWER(TRIM(sp.hash)) AS hash "+query+
-		" GROUP BY LOWER(TRIM(sp.hash)) ORDER BY COALESCE(MAX(cp.checked_at), 0), LOWER(TRIM(sp.hash)) LIMIT ?", scope, presenceBatchSize).Scan(&rows).Error
+		" GROUP BY LOWER(TRIM(sp.hash)) ORDER BY COALESCE(MAX(cp.checked_at), 0), LOWER(TRIM(sp.hash)) LIMIT ?", append(args, presenceBatchSize)...).Scan(&rows).Error
 	if err != nil {
 		return nil, 0, err
 	}
@@ -189,7 +236,7 @@ func (s *CrossSeedService) presenceCandidates(ctx context.Context, scope string)
 	}
 	var total int64
 	if len(rows) == presenceBatchSize {
-		err = db.Raw("SELECT COUNT(DISTINCT LOWER(TRIM(sp.hash))) "+query, scope).Scan(&total).Error
+		err = db.Raw("SELECT COUNT(DISTINCT LOWER(TRIM(sp.hash))) "+query, args...).Scan(&total).Error
 	}
 	return hashes, max(0, total-int64(len(rows))), err
 }

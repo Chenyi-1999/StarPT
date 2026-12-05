@@ -91,4 +91,15 @@ func TestShortLivedTransportKeepsProtectionWithoutRegistration(t *testing.T) {
 	if _, err := transport.Proxy(req); err == nil {
 		t.Fatal("单次操作 transport 未阻止受保护地址")
 	}
+	if err := Update(config.NetworkProxyConfig{ProxyURL: "http://127.0.0.1:1"}); err != nil {
+		t.Fatal(err)
+	}
+	// 仅计算代理路由，避免实际连接目标或代理。
+	req, err = http.NewRequest(http.MethodGet, "http://192.0.2.1/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy, err := transport.Proxy(req); err == nil || proxy != nil {
+		t.Fatalf("单次操作 transport 未拒绝代理转发: %v, %v", proxy, err)
+	}
 }

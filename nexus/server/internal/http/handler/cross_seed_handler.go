@@ -56,6 +56,20 @@ func (h *CrossSeedHandler) Data(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
+// CheckData 检查选定种子的已保存资料，返回每条记录的检查结果。
+func (h *CrossSeedHandler) CheckData(c *gin.Context) {
+	var payload struct {
+		Items []service.SeedCheckItem `json:"items"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 256<<10)
+	if err := c.ShouldBindJSON(&payload); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "error": "请求体格式错误或过大"})
+		return
+	}
+	result, status := h.service.CheckData(c.Request.Context(), payload.Items)
+	c.JSON(status, result)
+}
+
 func (h *CrossSeedHandler) RecheckMissing(c *gin.Context) {
 	result, status := h.service.RecheckMissingSeedRecords(c.Request.Context())
 	c.JSON(status, result)

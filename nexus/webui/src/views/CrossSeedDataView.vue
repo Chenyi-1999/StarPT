@@ -36,22 +36,15 @@
         {{ batchCrossSeedButtonText }}
       </el-button>
 
-      <HoldButton
-        v-if="isMaintenanceMode && isDeleteMode && selectedRows.length > 0"
-        :key="JSON.stringify(selectedRows.map((row) => [row.site_name, row.torrent_id]))"
-        :label="getDeleteButtonText()"
-        style="margin-right: 15px"
-        @hold="executeBatchDelete"
-      />
       <el-button
-        v-else-if="isMaintenanceMode"
+        v-if="isMaintenanceMode"
         type="info"
         :icon="Document"
+        title="BDInfo 记录蓝光原盘的播放列表、画面、音轨和字幕规格，适用于蓝光原盘。"
         @click="openRecordViewDialog"
         plain
-        style="margin-right: 15px"
       >
-        BDInfo记录
+        蓝光原盘报告（BDInfo）
       </el-button>
 
       <el-button
@@ -85,31 +78,32 @@
       </el-button>
 
       <el-button
-        v-if="isMaintenanceMode"
-        :loading="recheckingPresence"
-        @click="recheckMissingPresence"
+        v-if="isMaintenanceMode && selectedRows.length > 0"
+        :disabled="maintenanceActionBusy"
+        @click="checkMaintenanceRows(selectedRows)"
         plain
       >
-        复核无记录
+        检查选中项（{{ selectedRows.length }}）
       </el-button>
+      <HoldButton
+        v-if="isMaintenanceMode && selectedRows.length > 0"
+        :key="JSON.stringify(selectedRows.map(maintenanceRowIdentity))"
+        :label="`删除选中项（${selectedRows.length}）`"
+        :disabled="maintenanceActionBusy"
+        @hold="deleteMaintenanceRows(selectedRows)"
+      />
+      <small v-if="activeMaintenanceAction" class="maintenance-action-status" role="status">
+        {{ activeMaintenanceAction === 'check' ? '正在检查种子资料…' : '正在删除种子资料…' }}
+      </small>
       <el-button
         v-if="isMaintenanceMode"
         :type="activeFilters.seedingStatus === 'pending_delete' ? 'warning' : 'default'"
         :aria-pressed="activeFilters.seedingStatus === 'pending_delete'"
+        title="系统自动复核下载器中无记录的种子。确认缺失的记录列在这里。"
         @click="togglePendingDeleteFilter"
         plain
       >
         待删除
-      </el-button>
-      <el-button
-        v-if="isMaintenanceMode"
-        type="danger"
-        :icon="Delete"
-        @click="toggleDeleteMode"
-        plain
-        style="margin-right: 15px"
-      >
-        {{ getDeleteButtonText() }}
       </el-button>
 
       <el-button :icon="Filter" @click="openFilterDialog" plain style="margin-right: 15px">
@@ -154,10 +148,6 @@
         </el-pagination>
       </div>
     </div>
-
-    <p v-if="isMaintenanceMode && presenceSummary" class="presence-summary" role="status">
-      {{ presenceSummary }}
-    </p>
 
     <div v-if="filterDialogVisible" class="filter-overlay" @click.self="closeFilterDialog">
       <el-card class="filter-card">
@@ -426,17 +416,39 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="110" align="center" fixed="right">
-          <template #default="scope">
-            <el-button
-              size="small"
-              :type="isMaintenanceMode ? 'primary' : 'default'"
-              :disabled="isCrossSeedMode && (!checkSelectable(scope.row) || isEnqueueing)"
-              @click="
-                isMaintenanceMode ? handleMaintain(scope.row) : handleSingleCrossSeed(scope.row)
-              "
+        <el-table-column
+          label="操作"
+          width="110"
+          align="center"
+          fixed="right"
+          :class-name="isMaintenanceMode ? 'maintenance-action-cell' : ''"
+        >
+          <template #default="{ row }">
+            <div
+              v-if="isMaintenanceMode"
+              class="seed-row-actions"
+              role="group"
+              :aria-label="`种子 #${row.torrent_id} 操作`"
             >
-              {{ isMaintenanceMode ? '维护' : '选目标' }}
+              <el-button type="primary" link @click="handleMaintain(row)">维护</el-button>
+              <el-button link :disabled="maintenanceActionBusy" @click="checkMaintenanceRows([row])">
+                检查
+              </el-button>
+              <HoldButton
+                :key="JSON.stringify(maintenanceRowIdentity(row))"
+                label="删除"
+                appearance="text"
+                :disabled="maintenanceActionBusy"
+                @hold="deleteMaintenanceRows([row])"
+              />
+            </div>
+            <el-button
+              v-else
+              size="small"
+              :disabled="!checkSelectable(row) || isEnqueueing"
+              @click="handleSingleCrossSeed(row)"
+            >
+              选目标
             </el-button>
           </template>
         </el-table-column>
@@ -450,7 +462,10 @@
         :image-size="64"
       />
       <ul v-else aria-label="种子列表">
-        <li v-for="row in tableData" :key="`${row.hash}-${row.site_name}-${row.torrent_id}`">
+        <li
+          v-for="row in tableData"
+          :key="`${row.hash}-${row.site_name}-${row.torrent_id}`"
+        >
           <el-checkbox
             v-if="isCrossSeedMode || isMaintenanceMode"
             :model-value="selectedRows.includes(row)"
@@ -467,15 +482,55 @@
             </p>
             <p v-for="issue in getSeedIssues(row)" :key="issue" class="seed-issue">{{ issue }}</p>
           </div>
+          <el-popover v-if="isMaintenanceMode" trigger="click" placement="bottom-end" :width="120">
+            <template #reference>
+              <el-button :aria-label="`种子 #${row.torrent_id} 操作`">操作</el-button>
+            </template>
+            <div class="seed-row-actions mobile-action-menu">
+              <el-button type="primary" link @click="handleMaintain(row)">维护</el-button>
+              <el-button link :disabled="maintenanceActionBusy" @click="checkMaintenanceRows([row])">
+                检查
+              </el-button>
+              <HoldButton
+                label="删除"
+                appearance="text"
+                :disabled="maintenanceActionBusy"
+                @hold="deleteMaintenanceRows([row])"
+              />
+            </div>
+          </el-popover>
           <el-button
-            :disabled="isCrossSeedMode && (!checkSelectable(row) || isEnqueueing)"
-            @click="isMaintenanceMode ? handleMaintain(row) : handleSingleCrossSeed(row)"
+            v-else
+            :disabled="!checkSelectable(row) || isEnqueueing"
+            @click="handleSingleCrossSeed(row)"
           >
-            {{ isMaintenanceMode ? '维护' : '选目标' }}
+            选目标
           </el-button>
         </li>
       </ul>
     </div>
+
+    <el-dialog
+      v-model="checkResultVisible"
+      title="种子检查结果"
+      width="min(520px, calc(100vw - 24px))"
+    >
+      <template v-if="checkResult">
+        <p role="status">
+          已检查 {{ checkResult.checked }} 条，通过 {{ checkResult.passed }} 条，有
+          {{ checkResult.failed }} 条需要处理。
+        </p>
+        <ul v-if="checkResult.failed" class="queue-review-list" aria-label="需要处理的种子">
+          <li v-for="item in failedCheckItems" :key="JSON.stringify(maintenanceRowIdentity(item))">
+            <strong>{{ item.site_name }} · #{{ item.torrent_id }}</strong>
+            <p v-for="issue in item.issues" :key="issue" class="seed-issue">{{ issue }}</p>
+          </li>
+        </ul>
+      </template>
+      <template #footer>
+        <el-button @click="checkResultVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="queueReviewVisible"
@@ -608,7 +663,6 @@
 import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  Delete,
   Document,
   Download,
   Filter,
@@ -617,7 +671,6 @@ import {
   Search,
   Warning,
 } from '@element-plus/icons-vue'
-import { ElMessageBox } from 'element-plus'
 import HoldButton from '@/components/HoldButton.vue'
 import type { ElTable, ElTree } from 'element-plus'
 import axios from 'axios'
@@ -663,6 +716,23 @@ interface SeedParameter {
   seeding_status?: 'recorded' | 'present' | 'missing' | 'unknown' | 'pending_delete'
   is_reviewed: boolean
 }
+
+type MaintenanceRowIdentity = Pick<SeedParameter, 'hash' | 'torrent_id' | 'site_name'>
+
+interface MaintenanceCheckReport {
+  success: boolean
+  error?: string
+  checked: number
+  passed: number
+  failed: number
+  items: (MaintenanceRowIdentity & { passed: boolean; issues: string[] })[]
+}
+
+const maintenanceRowIdentity = ({ hash, torrent_id, site_name }: MaintenanceRowIdentity) => ({
+  hash,
+  torrent_id,
+  site_name,
+})
 
 const pendingMaintenanceMediaTasks = new Set<string>()
 
@@ -757,8 +827,6 @@ const reverseMappings = ref<ReverseMappings>({
 const tableData = ref<SeedParameter[]>([])
 const loading = ref(true)
 const error = ref<string | null>(null)
-const recheckingPresence = ref(false)
-const presenceSummary = ref('')
 const presenceLabels: Record<string, string> = {
   recorded: '缓存有记录',
   present: '下载器有记录',
@@ -777,7 +845,13 @@ const queueEligibleRows = computed(() =>
 )
 const batchFetchDialogVisible = ref(false)
 const batchFetchPanelRef = ref<InstanceType<typeof BatchFetchPanel> | null>(null)
-const isDeleteMode = ref(false)
+const activeMaintenanceAction = ref<'check' | 'delete' | null>(null)
+const maintenanceActionBusy = computed(() => activeMaintenanceAction.value !== null)
+const checkResultVisible = ref(false)
+const checkResult = ref<MaintenanceCheckReport>()
+const failedCheckItems = computed(
+  () => checkResult.value?.items.filter((item) => !item.passed) ?? [],
+)
 const isFillingMaintenanceMedia = ref(false)
 const recordDialogVisible = ref(false)
 
@@ -1428,26 +1502,6 @@ const tableRowClassName = ({ row }: { row: SeedParameter }) => {
   return ''
 }
 
-const recheckMissingPresence = async () => {
-  recheckingPresence.value = true
-  presenceSummary.value = ''
-  try {
-    const { data } = await axios.post('/api/cross-seed-data/recheck-missing', {})
-    if (!data?.success) throw new Error(data?.error || '做种记录复核失败')
-    const remainder = data.remaining > 0 ? `，另有 ${data.remaining} 条可继续复核` : ''
-    presenceSummary.value = `已复核 ${data.checked} 条，找到 ${data.found} 条，待删除 ${data.pending_delete} 条，未确认 ${data.unknown} 条${remainder}。`
-    await fetchData()
-  } catch (cause) {
-    presenceSummary.value = axios.isAxiosError(cause)
-      ? cause.response?.data?.error || '下载器复核失败，请重试。'
-      : cause instanceof Error
-        ? cause.message
-        : '下载器复核失败，请重试。'
-  } finally {
-    recheckingPresence.value = false
-  }
-}
-
 const togglePendingDeleteFilter = async () => {
   const target = activeFilters.value.seedingStatus === 'pending_delete' ? '' : 'pending_delete'
   activeFilters.value = target
@@ -1816,62 +1870,52 @@ const submitQueueReview = async () => {
   }
 }
 
-const getDeleteButtonText = () => {
-  if (!isDeleteMode.value) {
-    return '批量删除模式'
-  }
-  if (selectedRows.value.length === 0) {
-    return '退出删除模式'
-  }
-  return `删除选中项 (${selectedRows.value.length})`
+const maintenanceActionError = (cause: unknown, fallback: string) => {
+  const details = axios.isAxiosError<{ message?: string; error?: string }>(cause)
+    ? cause.response?.data
+    : undefined
+  const message = details?.message || details?.error || (cause instanceof Error && cause.message)
+  ElMessage.error(redactPrivateText(message || fallback))
 }
 
-const toggleDeleteMode = () => {
-  isDeleteMode.value = !isDeleteMode.value
-  selectedRows.value = []
-  dataTable.value?.clearSelection()
-}
-
-const executeBatchDelete = async () => {
-  const items = selectedRows.value.map(({ torrent_id, site_name }) => ({ torrent_id, site_name }))
-  if (items.length === 0) {
-    ElMessage.warning('请先选择要删除的行')
-    return
-  }
-
+const checkMaintenanceRows = async (rows: SeedParameter[]) => {
+  if (!isMaintenanceMode.value || maintenanceActionBusy.value || !rows.length) return
+  const items = rows.map(maintenanceRowIdentity)
+  activeMaintenanceAction.value = 'check'
   try {
-    await ElMessageBox.confirm(
-      `确定要删除选中的 ${items.length} 条种子数据吗？此操作无法恢复！`,
-      '确认批量删除',
-      {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
-        type: 'warning',
-      },
-    )
+    const { data } = await axios.post<MaintenanceCheckReport>('/api/cross-seed-data/check', {
+      items,
+    })
+    if (!data.success) throw new Error(data.error || '种子检查失败')
+    checkResult.value = data
+    checkResultVisible.value = true
+    await fetchData()
+  } catch (cause) {
+    maintenanceActionError(cause, '种子检查失败')
+  } finally {
+    activeMaintenanceAction.value = null
+  }
+}
 
-    const response = await axios.post('/api/cross-seed-data/delete', { items })
-    const result = response.data
-
-    if (!result.success) {
-      throw new Error(result.error || '批量删除失败')
-    }
-
-    ElMessage.success(result.message || `成功删除 ${result.deleted_count} 条数据`)
+const deleteMaintenanceRows = async (rows: SeedParameter[]) => {
+  if (!isMaintenanceMode.value || maintenanceActionBusy.value || !rows.length) return
+  const items = rows.map(maintenanceRowIdentity)
+  activeMaintenanceAction.value = 'delete'
+  try {
+    const { data } = await axios.post('/api/cross-seed-data/delete', { items })
+    if (!data.success) throw new Error(data.error || '种子资料删除失败')
+    ElMessage.success(data.message || `已删除 ${data.deleted_count} 条种子资料`)
     selectedRows.value = []
     dataTable.value?.clearSelection()
-    isDeleteMode.value = false
     await fetchData()
-  } catch (error: unknown) {
-    if (error === 'cancel' || error === 'close') return
-    const message = axios.isAxiosError(error)
-      ? (error.response?.data as { message?: string; error?: string } | undefined)?.message ||
-        (error.response?.data as { error?: string } | undefined)?.error ||
-        error.message
-      : error instanceof Error
-        ? error.message
-        : '网络错误'
-    ElMessage.error(message)
+    if (!tableData.value.length && currentPage.value > 1) {
+      currentPage.value--
+      await fetchData()
+    }
+  } catch (cause) {
+    maintenanceActionError(cause, '种子资料删除失败')
+  } finally {
+    activeMaintenanceAction.value = null
   }
 }
 
@@ -2174,10 +2218,9 @@ onUnmounted(() => {
   box-sizing: border-box;
 }
 
-.presence-summary {
-  color: var(--el-text-color-regular);
-  font-size: 0.875rem;
-  margin: 0.75rem 0 0;
+.maintenance-action-status {
+  color: var(--el-text-color-secondary);
+  font-size: 0.8125rem;
 }
 
 .seed-presence-ok {
@@ -2222,6 +2265,42 @@ onUnmounted(() => {
 
 .table-container :deep(.el-table_2_column_23) {
   padding: 0;
+}
+
+.seed-row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.seed-row-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.table-container :deep(td.maintenance-action-cell) {
+  padding-block: 0;
+}
+
+.table-container .seed-row-actions {
+  flex-direction: column;
+}
+
+.table-container .seed-row-actions :deep(.el-button),
+.table-container .seed-row-actions :deep(.star-hold) {
+  --star-hold-size: 14px;
+  height: 14px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.mobile-action-menu {
+  flex-direction: column;
+}
+
+.mobile-action-menu :deep(.el-button),
+.mobile-action-menu :deep(.star-hold) {
+  width: 100%;
+  min-height: 44px;
 }
 
 .mapped-cell {

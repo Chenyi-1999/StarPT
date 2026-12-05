@@ -191,8 +191,16 @@ Web 管理员的 `POST /api/automation/preview` 在扫描成功后保存最近�
 
 远程 qB 引用清单经已有 HTTPS 领单通道返回，只含哈希、保存路径和内容路径。媒体客户端只扫描白名单目录的顶层项目，返回缺失名称以及孤立文件的名称和体积。此流程不传输文件内容，也不提供删除操作。
 
+## 种子资料维护
+
+管理员调用 `POST /api/cross-seed-data/check` 检查已保存的种子资料。请求包含 `items` 数组，每项需要 `hash`、`torrent_id`、`site_name`，同批最多 100 项。响应包含 `checked`、`passed`、`failed` 和 `items`。每项返回同一标识、`passed` 和 `issues`。核对标题、海报、截图、简介、媒体信息以及已填写的标准字段和标签。截图待确认时列出缺项，通过时保存 `is_reviewed`。检查只读取已有资料、保存检查标记。
+
+管理员调用 `POST /api/cross-seed-data/delete` 删除 STARPT 中的资料。列表发送包含三项标识的 `items` 数组，返回实际删除的 `deleted_count`。旧客户端仍可使用站点和种子 ID。删除范围限于 STARPT 的种子资料记录。
+
 ## 下载器记录复核
 
-管理员调用 `POST /api/cross-seed-data/recheck-missing` 复核本地缓存未匹配的记录。每次最多检查 50 个哈希，按最近检查时间轮换。返回 `checked`、`found`、`pending_delete`、`unknown` 和 `remaining`。任一启用下载器找到了任务即视为存在。两次独立查询均明确缺失才归入待删除。读取失败、历史下载器无法核验或未知哈希保留未确认。操作只保存复核结果。
+STARPT 启动后立即检查到期记录，之后每 5 分钟最多检查 50 个本地缓存未匹配的哈希，优先处理未核验和最久未检查的记录。未确认记录 15 分钟后可再次检查，已确认的记录 12 小时后可再次检查。任一启用下载器找到任务即视为存在。两次独立查询均明确缺失才归入待删除。读取失败、历史下载器无法核验或未知哈希保留未确认。后台任务只保存复核结果。
+
+已有管理员接口 `POST /api/cross-seed-data/recheck-missing` 可以立即触发复核，与后台任务共用互斥控制。返回 `checked`、`found`、`pending_delete`、`unknown` 和 `remaining`。
 
 `GET /api/cross-seed-data` 的 `seeding_status` 字段及同名过滤参数支持 `recorded`、`present`、`missing`、`unknown` 和 `pending_delete`。复核时间为 `seeding_checked_at`，单位为 Unix 毫秒。结果在下载器配置变化或满 24 小时后失效，缓存发现任务时优先显示当前记录。旧 `is_deleted` 字段仍表示缓存关联缺失。
