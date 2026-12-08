@@ -41,6 +41,7 @@ func TestGenerateAndUploadLocalScreenshotsContext(t *testing.T) {
 for last do :; done
 case "$*" in
   *format=duration*) [ "$last" = "$STARPT_TEST_SCREENSHOT_INPUT" ]; printf '%s\n' 120 ;;
+  *stream=color_transfer*) [ "$last" = "$STARPT_TEST_SCREENSHOT_INPUT" ]; printf '%s\n' '{"streams":[{"color_transfer":"bt709"}]}' ;;
   *-select_streams*) [ "$last" = "$STARPT_TEST_SCREENSHOT_INPUT" ]; printf '%s\n' '{"streams":[]}' ;;
   *-show_streams*) [ -f "$last" ]; printf '%s\n' 'color_space=bt709' ;;
   *) exit 11 ;;
@@ -55,11 +56,26 @@ for arg do
   last="$arg"
 done
 [ "$last" = "$STARPT_TEST_SCREENSHOT_INPUT" ]
+case "${STARPT_TEST_MPV_RESULT:-ok}" in
+  failure) exit 3 ;;
+  no-frame) exit 0 ;;
+  invalid) printf '%s\n' 'invalid frame' > "$output"; exit 0 ;;
+esac
 printf '%s\n' 'synthetic frame' > "$output"
 `},
 		{"PTNEXUS_FFMPEG_PATH", "ffmpeg", `
 [ "$1" = "-protocol_whitelist" ] && [ "$2" = "file,pipe" ] || exit 10
-for last do :; done
+previous=""
+for last do
+  if [ "$previous" = "-i" ]; then input="$last"; fi
+  previous="$last"
+done
+if [ "$input" = "$STARPT_TEST_SCREENSHOT_INPUT" ]; then
+  [ "${STARPT_TEST_FALLBACK_RESULT:-ok}" != "failure" ] || exit 9
+  case " $* " in *' -map 0:V:0 '*) ;; *) exit 12 ;; esac
+elif [ "$(cat "$input")" != "synthetic frame" ]; then
+  exit 11
+fi
 printf '%s\n' 'synthetic screenshot' > "$last"
 `},
 	} {
@@ -144,6 +160,43 @@ printf '%s\n' 'synthetic screenshot' > "$last"
 	if !errors.Is(err, context.Canceled) || len(urls) != 0 || uploads.Load() != screenshotTotalCount {
 		t.Fatalf("cancelled screenshots = %v, %v, with %d total uploads", urls, err, uploads.Load())
 	}
+
+	for _, mode := range []string{"failure", "no-frame", "invalid"} {
+		t.Run("回退/"+mode, func(t *testing.T) {
+			t.Setenv("STARPT_TEST_MPV_RESULT", mode)
+			before := uploads.Load()
+			urls, err := GenerateAndUploadLocalScreenshotsContext(context.Background(), video, func() error {
+				checks.Add(1)
+				return nil
+			})
+			if err != nil || len(urls) != screenshotTotalCount || uploads.Load()-before != screenshotTotalCount {
+				t.Fatalf("fallback screenshots = %v, %v, uploaded %d", urls, err, uploads.Load()-before)
+			}
+		})
+	}
+
+	t.Setenv("STARPT_TEST_MPV_RESULT", "failure")
+	t.Run("两种截帧均失败", func(t *testing.T) {
+		t.Setenv("STARPT_TEST_FALLBACK_RESULT", "failure")
+		before := uploads.Load()
+		urls, err := GenerateAndUploadLocalScreenshotsContext(context.Background(), video, nil)
+		if !errors.Is(err, ErrLocalScreenshotCapture) || len(urls) != 0 || uploads.Load() != before {
+			t.Fatalf("exhausted screenshots = %v, %v, uploaded %d", urls, err, uploads.Load()-before)
+		}
+	})
+
+	t.Run("仅图床失败", func(t *testing.T) {
+		beforeTransport := http.DefaultTransport
+		defer func() { http.DefaultTransport = beforeTransport }()
+		http.DefaultTransport = localScreenshotTestTransport(func(req *http.Request) (*http.Response, error) {
+			_ = req.Body.Close()
+			return nil, errors.New("test image host offline")
+		})
+		urls, err := GenerateAndUploadLocalScreenshotsContext(context.Background(), video, nil)
+		if err == nil || errors.Is(err, ErrLocalScreenshotCapture) || len(urls) != 0 {
+			t.Fatalf("offline image host = %v, %v", urls, err)
+		}
+	})
 }
 
 // TestUploadExactPixhostScreenshotRejectsUntrustedLinks 验证自动截图拒绝不明原图和展示页重定向。

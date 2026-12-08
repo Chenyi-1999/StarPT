@@ -151,7 +151,7 @@ func (decoder screenshotDecodeMode) extractSubtitleEventsByReadIntervals(ctx con
 	streamSpecs := []string{strconv.Itoa(streamIndex), fmt.Sprintf("s:%d", streamOrdinal)}
 	var lastErr error
 	for _, spec := range streamSpecs {
-		cmd := decoder.ffCommand(ctx,
+		cmd := decoder.ffVideoCommand(ctx,
 			ffprobePath,
 			"-v", "quiet",
 			"-read_intervals", readIntervalsArg,

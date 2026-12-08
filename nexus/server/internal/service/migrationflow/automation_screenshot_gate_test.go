@@ -79,9 +79,12 @@ func TestAutomationPendingPreparationResumesConfirmedWithoutRefetch(t *testing.T
 	a.downloaderHook = func(string) (automationDownloader, error) { return fake, nil }
 	now := a.now()
 	a.now = func() time.Time { return now }
-	a.Tick(context.Background())
+	for poll := 0; poll < automationMediaFailureLimit+1; poll++ {
+		a.Tick(context.Background())
+		now = now.Add(automationMediaRetryDelay)
+	}
 	row, _ := a.repo.Task(task.ID)
-	if row.State != repository.AutomationStateWaitingMedia || row.PublishAttempted || row.QueueID != nil || !strings.Contains(row.Message, "截图") {
+	if row.State != repository.AutomationStateWaitingMedia || row.MediaFailures != 0 || row.PublishAttempted || row.QueueID != nil || !strings.Contains(row.Message, "截图") {
 		t.Fatalf("pending advanced: %+v", row)
 	}
 	result, status := m.UpdateScreenshotReviewStatus(map[string]any{"torrent_id": task.SourceID, "site_name": "Source", "screenshot_review_status": "confirmed"})

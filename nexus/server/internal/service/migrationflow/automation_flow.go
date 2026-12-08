@@ -10,12 +10,14 @@ import (
 	"strings"
 
 	"github.com/pt-nexus/server/internal/config"
+	"github.com/pt-nexus/server/internal/platform/logx"
 	"github.com/pt-nexus/server/internal/repository"
 	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
 	acquirefetch "github.com/pt-nexus/server/internal/service/acquire/fetch"
 	"github.com/pt-nexus/server/internal/service/downloaderclient"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 	processingpersist "github.com/pt-nexus/server/internal/service/processing/persist"
+	processingrepair "github.com/pt-nexus/server/internal/service/processing/repair"
 	publishworkflow "github.com/pt-nexus/server/internal/service/publish/workflow"
 )
 
@@ -90,7 +92,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 	d, err := s.downloader(task.DownloaderID)
 	if err != nil {
 		if task.State == "preparing" || task.State == repository.AutomationStateWaitingMedia {
-			s.waitForAutomationMedia(task, "等待下载器恢复连接")
+			s.waitForAutomationMedia(task, automationMediaHold("等待下载器恢复连接"))
 			return
 		}
 		s.failTask(task, "原生下载器不可用", false)
@@ -269,14 +271,14 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if err := s.prepareAutomationMedia(ctx, task, snapshot, d); err != nil {
-			if s.authorizedTask(task, snapshot) == nil {
+			if ctx.Err() == nil && s.authorizedTask(task, snapshot) == nil {
 				var mediaSkip *automationMediaSkipError
 				if errors.As(err, &mediaSkip) {
 					s.skipAutomationMediaTask(task, mediaSkip.reason)
 				} else if errors.Is(err, errAutomationMediaRestricted) {
 					s.failTask(task, err.Error(), false)
 				} else {
-					s.waitForAutomationMedia(task, err.Error())
+					s.waitForAutomationMedia(task, err)
 				}
 			}
 			return
@@ -285,15 +287,18 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			return
 		}
 		if _, err = s.migrate.automationSeedForPublish(task, snapshot); err != nil {
+			if ctx.Err() != nil || s.authorizedTask(task, snapshot) != nil {
+				return
+			}
 			var mediaSkip *automationMediaSkipError
 			if errors.As(err, &mediaSkip) {
 				s.skipAutomationMediaTask(task, mediaSkip.reason)
 			} else {
-				s.waitForAutomationMedia(task, err.Error())
+				s.waitForAutomationMedia(task, err)
 			}
 			return
 		}
-		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "ready", "message": "资料已就绪，等待独立自动发布开关", "media_retry_at": 0}, s.now()); err != nil {
+		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "ready", "message": "资料已就绪，等待独立自动发布开关", "media_retry_at": 0, "media_failures": 0}, s.now()); err != nil {
 			return
 		}
 		task.State = "ready"
@@ -383,12 +388,32 @@ func (s *AutomationService) completeAutomationDownload(task repository.Automatio
 	return s.repo.CompleteSourceDownload(task, state, message, targets, s.now())
 }
 
-// waitForAutomationMedia 保留下载及配额，下一轮在退避期结束后仅检查媒体资料。
-func (s *AutomationService) waitForAutomationMedia(task repository.AutomationTask, message string) {
+// waitForAutomationMedia 在租约内记录本轮失败。只等待现有结果时保留重试次数，达到上限后交给人工处理。
+func (s *AutomationService) waitForAutomationMedia(task repository.AutomationTask, err error) {
 	now := s.now()
-	_ = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{
-		"state": repository.AutomationStateWaitingMedia, "message": message, "media_retry_at": now.Add(automationMediaRetryDelay).UnixMilli(),
-	}, now)
+	values := map[string]any{
+		"state": repository.AutomationStateWaitingMedia, "message": err.Error(), "media_retry_at": now.Add(automationMediaRetryDelay).UnixMilli(),
+	}
+	var hold automationMediaHold
+	if !errors.As(err, &hold) {
+		failures := task.MediaFailures + 1
+		values["media_failures"] = failures
+		if failures >= automationMediaFailureLimit {
+			message := "资料处理失败，已跳过"
+			switch {
+			case errors.Is(err, processingrepair.ErrLocalScreenshotCapture):
+				message = "截图失败，已跳过"
+			case errors.Is(err, errAutomationScreenshotUpload):
+				message = "截图不齐，已跳过"
+			case errors.Is(err, errAutomationMediaReport):
+				message = "媒体读取失败，已跳过"
+			}
+			values["state"], values["message"], values["media_retry_at"] = repository.AutomationStateMediaReview, message, 0
+		}
+	}
+	if err := s.repo.Advance(task.ID, task.LeaseToken, task.State, values, now); err == nil && values["state"] == repository.AutomationStateMediaReview {
+		logx.Warnf("自动转种", "媒体任务转人工核对 task_id=%s failures=%d message=%s", task.ID, values["media_failures"], values["message"])
+	}
 }
 
 // enqueueNative 从持久原生资料重建上下文，并在一个事务内关联唯一队列行。

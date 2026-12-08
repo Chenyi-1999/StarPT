@@ -64,7 +64,7 @@ func (decoder screenshotDecodeMode) inspectLocalScreenshotSubtitleStreams(ctx co
 		return ScreenshotSubtitleInspection{}, nil, fmt.Errorf("ffprobe 不能为空")
 	}
 
-	cmd := decoder.ffCommand(ctx,
+	cmd := decoder.ffVideoCommand(ctx,
 		ffprobePath,
 		"-v", "quiet",
 		"-print_format", "json",

@@ -62,6 +62,44 @@ func TestAutomationQuotaConcurrentReservation(t *testing.T) {
 	}
 }
 
+// TestAutomationSharedTargetMediaFence 验证已下载的共享源允许目标补资料，载荷或目录变化时拒绝。
+func TestAutomationSharedTargetMediaFence(t *testing.T) {
+	r := automationTestRepo(t)
+	migrate := &MigrateRepository{store: &Store{DB: r.db}}
+	now := time.Now()
+	owner := automationTestTask("media-owner")
+	owner.InfoHash = strings.Repeat("b", 40)
+	owner.RunID, owner.SavePath = "media-batch", "/media"
+	owner.TorrentPath = "/automation/media.torrent"
+	owner.State, owner.DownloadAttempted = "downloading", true
+	owner.LeaseToken, owner.LeaseUntil = "source-download", now.Add(time.Minute).UnixMilli()
+	if err := r.Reserve(&owner, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	targets := []AutomationTask{{ID: "target-media", Target: "other", Snapshot: "{}"}}
+	if err := r.CompleteSourceDownload(owner, "preparing", "ready for media", targets, now); err != nil {
+		t.Fatal(err)
+	}
+	child, err := r.Claim(targets[0].ID, "child-media", now)
+	if err != nil || child.DownloadAttempted {
+		t.Fatalf("expected a child that shares a complete download: %+v, %v", child, err)
+	}
+	calls := 0
+	save := func(*gorm.DB) error {
+		calls++
+		return nil
+	}
+	if err := migrate.withAutomationMediaTask(child, now, save); err != nil || calls != 1 {
+		t.Fatalf("matching downloaded source did not authorize media: calls=%d err=%v", calls, err)
+	}
+	if err := r.db.Model(&owner).Update("save_path", "/unmatched").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate.withAutomationMediaTask(child, now, save); !errors.Is(err, ErrAutomationFence) || calls != 1 {
+		t.Fatalf("mismatched source authorized media: calls=%d err=%v", calls, err)
+	}
+}
+
 // TestAutomationSourceGroupsShareQuota 验证共享一次下载的多个目标站独立尝试且只占一个月度名额。
 func TestAutomationSourceGroupsShareQuota(t *testing.T) {
 	r := automationTestRepo(t)

@@ -517,7 +517,7 @@ func (s *AutomationService) CancelContext(ctx context.Context, id string) (map[s
 	return map[string]any{"success": true, "message": "任务已取消，已有下载保持原状"}, 200
 }
 
-// Retry 只恢复尚未上传的失败或查重待核对任务。
+// Retry 只恢复尚未上传的失败或待核对任务。
 func (s *AutomationService) Retry(id string) (map[string]any, int) {
 	return s.RetryContext(context.Background(), id)
 }

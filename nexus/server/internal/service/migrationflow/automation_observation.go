@@ -48,7 +48,8 @@ func automationMonitorEntry(task repository.AutomationTaskProgress) map[string]a
 	states := map[string]string{
 		"reserved": "待下载", "downloading": "下载中", "waiting_batch": "等待本批下载结束",
 		"preparing": "准备发布资料", "waiting_media": "等待补齐媒体资料", "ready": "资料已就绪",
-		"queued_publish": "等待发布", "publishing": "发布中", "published": "等待做种确认",
+		repository.AutomationStateMediaReview: "媒体待核对",
+		"queued_publish":                      "等待发布", "publishing": "发布中", "published": "等待做种确认",
 		"seeding": "确认做种中", "reconciling": "核对中", "duplicate_cleanup": "处理重复下载",
 	}
 	phase := states[task.State]
@@ -57,7 +58,7 @@ func automationMonitorEntry(task repository.AutomationTaskProgress) map[string]a
 	switch task.State {
 	case "failed":
 		status = "failed"
-	case "needs_review":
+	case "needs_review", repository.AutomationStateMediaReview:
 		status, outcome = "failed", "incomplete"
 	case "cancelled":
 		status, outcome = "success", "cancelled"

@@ -58,6 +58,7 @@ func (r *MigrateRepository) UpdateAutomationSeedMedia(task AutomationTask, site 
 	})
 }
 
+// withAutomationMediaTask 只允许仍持有租约的原任务或已核实的同源目标写草稿。
 func (r *MigrateRepository) withAutomationMediaTask(task AutomationTask, now time.Time, work func(*gorm.DB) error) error {
 	if task.LeaseToken == "" || (task.State != "preparing" && task.State != AutomationStateWaitingMedia) {
 		return ErrAutomationFence
@@ -68,15 +69,39 @@ func (r *MigrateRepository) withAutomationMediaTask(task AutomationTask, now tim
 		}
 		var current AutomationTask
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("id = ? AND lease_token = ? AND lease_until > ? AND state = ? AND download_attempted = ? AND publish_attempted = ?",
-				task.ID, task.LeaseToken, now.UnixMilli(), task.State, true, false).
+			Where("id = ? AND lease_token = ? AND lease_until > ? AND state = ? AND publish_attempted = ? AND queue_id IS NULL",
+				task.ID, task.LeaseToken, now.UnixMilli(), task.State, false).
+			Where("(download_attempted = ? OR COALESCE(source_task_id, '') <> '')", true).
 			Take(&current).Error; err != nil {
 			return err
 		}
 		if current.InfoHash != task.InfoHash || current.SourceID != task.SourceID || current.Source != task.Source ||
-			current.DownloaderID != task.DownloaderID || current.SavePath != task.SavePath {
+			current.DownloaderID != task.DownloaderID || current.SavePath != task.SavePath || current.SourceTaskID != task.SourceTaskID {
 			return ErrAutomationFence
+		}
+		if current.SourceTaskID != "" {
+			if err := verifyAutomationSharedMediaSource(tx, current); err != nil {
+				return err
+			}
 		}
 		return work(tx)
 	})
+}
+
+// verifyAutomationSharedMediaSource 核对同批源任务已完成下载，且目标仍指向同一载荷和下载位置。
+func verifyAutomationSharedMediaSource(tx *gorm.DB, child AutomationTask) error {
+	var owner AutomationTask
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("id = ? AND COALESCE(source_task_id, '') = '' AND source_complete = ? AND download_attempted = ?",
+			child.SourceTaskID, true, true).
+		Take(&owner).Error
+	if err != nil {
+		return err
+	}
+	if owner.ID == child.ID || owner.Target == child.Target || owner.RunID != child.RunID || owner.Month != child.Month ||
+		owner.SourceID != child.SourceID || owner.Source != child.Source || owner.InfoHash != child.InfoHash || owner.Size != child.Size ||
+		owner.DownloaderID != child.DownloaderID || owner.SavePath != child.SavePath || owner.TorrentPath == "" || owner.TorrentPath != child.TorrentPath {
+		return ErrAutomationFence
+	}
+	return nil
 }

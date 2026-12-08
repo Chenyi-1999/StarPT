@@ -127,6 +127,77 @@ func TestAutomationMediaWaitsResumesAndQueuesOnce(t *testing.T) {
 	}
 }
 
+// TestAutomationMediaFailureParksTask 走调度入口验证失败次数、冻结载荷、下一批及人工重试。
+func TestAutomationMediaFailureParksTask(t *testing.T) {
+	a, _, db := automationNativeFixture(t)
+	task := automationDownloadTask(t, a, db)
+	automationReviewSeed(t, db, task, "none", 0)
+	automationReviewSettings(t, a)
+	now := a.now()
+	a.now = func() time.Time { return now }
+	run := repository.AutomationRun{ID: "stuck-media-batch", Month: task.Month, Status: "batch_active", Execute: true, Selected: 1}
+	if err := a.repo.CreateRun(&run); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&task).Updates(map[string]any{
+		"state": "preparing", "source_complete": true, "batch_check": true, "run_id": run.ID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	client := newAutomationFakeMediaClient(task)
+	client.screenshotResult = "[img]https://img3.pixhost.to/images/100/only-one.png[/img]"
+	a.downloaderHook = func(string) (automationDownloader, error) { return client, nil }
+
+	for count := 1; count <= automationMediaFailureLimit; count++ {
+		a.Tick(context.Background())
+		row, err := a.repo.Task(task.ID)
+		wantState := repository.AutomationStateWaitingMedia
+		if count == automationMediaFailureLimit {
+			wantState = repository.AutomationStateMediaReview
+		}
+		if err != nil || row.State != wantState || row.MediaFailures != count || row.PublishAttempted || row.QueueID != nil ||
+			!row.DownloadAttempted || !row.SourceComplete || row.InfoHash != task.InfoHash || client.shots != count || client.adds != 0 {
+			t.Fatalf("attempt %d: task=%+v, client=%+v, err=%v", count, row, client, err)
+		}
+		if count < automationMediaFailureLimit {
+			if resumed, err := a.repo.ResumeBatchRun(run, now, 0); err != nil || resumed {
+				t.Fatalf("batch resumed before retry budget was exhausted: %t, %v", resumed, err)
+			}
+		}
+		now = now.Add(automationMediaRetryDelay)
+
+		if count == 1 {
+			restarted, err := repository.NewAutomationRepository(&repository.Store{DB: db})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.repo = restarted
+		}
+	}
+	a.Tick(context.Background())
+	if client.shots != automationMediaFailureLimit || client.adds != 0 {
+		t.Fatalf("parked task retried automatically: %+v", client)
+	}
+	review, status := a.ListReviewTasks(context.Background())
+	rows, ok := review["tasks"].([]repository.AutomationReviewTask)
+	if status != 200 || !ok || len(rows) != 1 || rows[0].ID != task.ID || rows[0].ReviewKind != repository.AutomationStateMediaReview ||
+		rows[0].InfoHash != task.InfoHash || rows[0].Message != "截图不齐，已跳过" || rows[0].ReviewURL == "" {
+		t.Fatalf("parked task missing brief review details: %+v", review)
+	}
+	if resumed, err := a.repo.ResumeBatchRun(run, now, 0); err != nil || !resumed {
+		t.Fatalf("parked media blocked next batch: %t, %v", resumed, err)
+	}
+
+	if err := a.repo.Retry(task.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	row, err := a.repo.Task(task.ID)
+	if err != nil || row.State != "preparing" || row.MediaFailures != 0 || row.MediaRetryAt != 0 ||
+		!row.DownloadAttempted || row.PublishAttempted || row.QueueID != nil {
+		t.Fatalf("explicit retry did not resume existing media task: %+v, %v", row, err)
+	}
+}
+
 // TestAutomationMediaSkipsAudiobookBeforePreparation 核对已下载的非影视类型停止继续处理。
 func TestAutomationMediaSkipsAudiobookBeforePreparation(t *testing.T) {
 	s, _, db := automationNativeFixture(t)

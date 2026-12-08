@@ -40,6 +40,11 @@ func (s *AutomationService) presentAutomationReviewTask(ctx context.Context, row
 	hash := strings.ToLower(strings.TrimSpace(row.SourceHash))
 	row.ReviewKind = "result_unknown"
 	switch {
+	case row.State == repository.AutomationStateMediaReview:
+		row.ReviewKind = repository.AutomationStateMediaReview
+		if maintenanceTorrentHashPattern.MatchString(hash) {
+			row.InfoHash = hash
+		}
 	case row.State == repository.AutomationStateWaitingMedia:
 		row.ReviewKind = "screenshot_review"
 	case row.State == repository.AutomationStateWaitingTarget:

@@ -45,13 +45,13 @@ func (s *MigrateService) automationSeedForPublish(task repository.AutomationTask
 	// 必须读取原始状态：通用标准化会把未知值降为 none，不能用于自动发布授权。
 	status := strings.ToLower(strings.TrimSpace(processingshared.ToString(row["screenshot_review_status"], "")))
 	if status != processingshared.ScreenshotReviewStatusNone && status != processingshared.ScreenshotReviewStatusConfirmed {
-		return nil, errors.New("截图尚未人工确认或审核状态无效；请在原生资料页确认截图后重试自动任务")
+		return nil, automationMediaHold("截图尚未人工确认或审核状态无效；请在原生资料页确认截图后重试自动任务")
 	}
 	if err := automationScreenshotPayload(processingshared.ToString(row["screenshots"], ""), status); err != nil {
 		return nil, err
 	}
 	if !processingmedia.HasUsableMediaReport(processingshared.ToString(row["mediainfo"], "")) {
-		return nil, errors.New("未确认有效的 MediaInfo 或 BDInfo，等待补全")
+		return nil, errAutomationMediaReport
 	}
 	return row, nil
 }
@@ -66,7 +66,7 @@ func automationScreenshotPayload(screenshots, status string) error {
 		}
 	}
 	if count == 0 || (status != processingshared.ScreenshotReviewStatusConfirmed && count < 3) {
-		return errors.New("截图为空或数量不足；请在原生资料页修复并确认截图后重试自动任务")
+		return automationMediaHold("截图为空或数量不足；请在原生资料页修复并确认截图后重试自动任务")
 	}
 	return nil
 }

@@ -3,6 +3,7 @@ package migrationflow
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -160,7 +161,7 @@ func (s automationMediaSource) report(ctx context.Context) (string, error) {
 	if s.remote != nil {
 		report, bdmv, err := s.remote.FetchMediaInfoByProxyContext(ctx, s.file, path.Base(s.file))
 		if err != nil || bdmv || !validAutomationMediaReport(report, s.file) {
-			return "", errors.New("远程客户端尚未返回属于此视频的有效 MediaInfo")
+			return "", fmt.Errorf("%w：远程客户端尚未返回属于此视频的有效 MediaInfo", errAutomationMediaReport)
 		}
 		return report, nil
 	}
@@ -169,7 +170,7 @@ func (s automationMediaSource) report(ctx context.Context) (string, error) {
 	}
 	report, err := processingmedia.ExtractMediaInfoContext(ctx, s.file)
 	if err != nil || !validAutomationMediaReport(report, filepath.ToSlash(s.file)) {
-		return "", errors.New("服务端未能从已挂载的视频取得有效 MediaInfo")
+		return "", fmt.Errorf("%w：服务端未能从已挂载的视频取得有效 MediaInfo", errAutomationMediaReport)
 	}
 	return report, nil
 }
@@ -179,7 +180,7 @@ func (s automationMediaSource) screenshots(ctx context.Context) (string, error) 
 	if s.remote != nil {
 		raw, err := s.remote.FetchScreenshotsByProxyContext(ctx, s.file, path.Base(s.file), nil)
 		if err != nil {
-			return "", errors.New("远程客户端尚未完成截图或 Pixhost 上传")
+			return "", fmt.Errorf("%w：远程客户端尚未完成截图或上传", errAutomationScreenshotUpload)
 		}
 		return raw, nil
 	}
@@ -188,7 +189,10 @@ func (s automationMediaSource) screenshots(ctx context.Context) (string, error) 
 	}
 	urls, err := processingrepair.GenerateAndUploadLocalScreenshotsContext(ctx, s.file, s.verifyLocal)
 	if err != nil {
-		return "", errors.New("本地截图或 Pixhost 上传未完成")
+		if errors.Is(err, processingrepair.ErrLocalScreenshotCapture) || ctx.Err() != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w：本地截图上传未完成", errAutomationScreenshotUpload)
 	}
 	return processingrepair.ToBBCodeImages(urls), nil
 }

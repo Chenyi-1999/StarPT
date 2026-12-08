@@ -19,9 +19,21 @@ import (
 	"gorm.io/gorm"
 )
 
-const automationMediaRetryDelay = 2 * time.Minute
+const (
+	automationMediaRetryDelay   = 2 * time.Minute
+	automationMediaFailureLimit = 3
+)
 
-var errAutomationMediaRestricted = errors.New("原生资料标记禁转或限制转载")
+var (
+	errAutomationMediaRestricted  = errors.New("原生资料标记禁转或限制转载")
+	errAutomationScreenshotUpload = errors.New("未取得至少三张有效且不同的 Pixhost 截图")
+	errAutomationMediaReport      = errors.New("媒体报告生成失败")
+)
+
+// automationMediaHold 表示已有其他任务或人工确认在先，本轮没有执行媒体补全。
+type automationMediaHold string
+
+func (err automationMediaHold) Error() string { return string(err) }
 
 type automationMediaPathFinder interface {
 	CompletedMediaPath(hash, savePath, contentPath string) (string, error)
@@ -108,7 +120,7 @@ func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task rep
 	needScreenshots := automationScreenshotPayload(screenshots, screenStatus) != nil
 	if screenStatus != processingshared.ScreenshotReviewStatusNone &&
 		(screenStatus != processingshared.ScreenshotReviewStatusConfirmed || needScreenshots) {
-		return errors.New("已有人工截图待确认或需修复，保留原有选择")
+		return automationMediaHold("已有人工截图待确认或需修复，保留原有选择")
 	}
 
 	report := mediaFieldForCompare(row["mediainfo"])
@@ -136,7 +148,7 @@ func (s *AutomationService) prepareAutomationMedia(ctx context.Context, task rep
 	if needReport {
 		switch strings.ToLower(strings.TrimSpace(mediaStatus)) {
 		case "processing", "processing_bdinfo":
-			return errors.New("等待已有媒体分析任务完成")
+			return automationMediaHold("等待已有媒体分析任务完成")
 		}
 		description := repository.PreparedMediaDescription{
 			Statement: mediaFieldForCompare(row["statement"]),
@@ -235,9 +247,8 @@ var automationPixhostShowPath = regexp.MustCompile(`(?i)^/show/[0-9]+/[a-z0-9_.-
 
 // automationPixhostScreenshots 保留客户端产生的真实 Pixhost 图片路径；展示页、缩略图和无效内容不能当正片截图。
 func automationPixhostScreenshots(raw string) (string, error) {
-	invalid := errors.New("未取得至少三张有效且不同的 Pixhost 截图")
 	if len(raw) > 16<<10 {
-		return "", invalid
+		return "", errAutomationScreenshotUpload
 	}
 	urls := []string{}
 	seen := map[string]bool{}
@@ -248,17 +259,17 @@ func automationPixhostScreenshots(raw string) (string, error) {
 		}
 		parts := automationShotLine.FindStringSubmatch(line)
 		if len(parts) != 4 || (parts[1] == "") != (parts[3] == "") {
-			return "", invalid
+			return "", errAutomationScreenshotUpload
 		}
 		if parts[1] != "" {
 			show := automationPixhostURL(parts[1])
 			if show == nil || show.Host != "pixhost.to" || !automationPixhostShowPath.MatchString(show.Path) {
-				return "", invalid
+				return "", errAutomationScreenshotUpload
 			}
 		}
 		image := automationPixhostURL(parts[2])
 		if image == nil || !automationPixhostImageHost.MatchString(image.Host) || !automationPixhostImagePath.MatchString(image.Path) {
-			return "", invalid
+			return "", errAutomationScreenshotUpload
 		}
 		if key := image.String(); !seen[key] {
 			seen[key] = true
@@ -266,7 +277,7 @@ func automationPixhostScreenshots(raw string) (string, error) {
 		}
 	}
 	if len(urls) < 3 {
-		return "", invalid
+		return "", errAutomationScreenshotUpload
 	}
 	return processingrepair.ToBBCodeImages(urls), nil
 }

@@ -580,7 +580,7 @@
                         :to="safeMaintenanceUrl(task.review_url)"
                         class="review-action-link"
                       >
-                        {{ task.state === 'waiting_media' ? '核对截图' : '打开种子维护' }}
+                        {{ maintenanceActionLabel(task) }}
                       </router-link>
                       <a
                         v-if="safeDetailUrl(task.result_url)"
@@ -604,11 +604,11 @@
                         复制哈希
                       </el-button>
                       <el-button
-                        v-if="task.state === 'waiting_target'"
+                        v-if="task.state === 'waiting_target' || task.state === 'media_review'"
                         :disabled="!pluginEnabled"
                         @click="act(task, 'retry')"
                       >
-                        重新核对
+                        {{ task.state === 'media_review' ? '重试' : '重新核对' }}
                       </el-button>
                       <el-button v-if="canReconcile(task)" type="primary" @click="reconcile(task)">
                         提交核对链接
@@ -679,6 +679,7 @@ type ReviewKind =
   | 'target_seeding_check'
   | 'target_duplicate_check'
   | 'screenshot_review'
+  | 'media_review'
   | 'result_unknown'
 type AutomationTask = {
   id: string
@@ -748,6 +749,7 @@ const taskBadges: Record<string, StatusBadge> = {
   waiting_batch: { label: '等待本批下载完成', type: 'warning' },
   duplicate_cleanup: { label: '处理重复下载', type: 'info' },
   waiting_media: { label: '待补资料', type: 'warning' },
+  media_review: { label: '媒体待核对', type: 'warning' },
   waiting_target: { label: '查重待核对', type: 'warning' },
   ready: { label: '资料已齐', type: 'info' },
   queued_publish: { label: '待发布', type: 'info' },
@@ -782,6 +784,7 @@ const cancellableStates = new Set([
   'waiting_batch',
   'preparing',
   'waiting_media',
+  'media_review',
   'waiting_target',
   'ready',
   'queued_publish',
@@ -986,10 +989,12 @@ const reviewTaskIds = computed(() => new Set(reviewTasks.value.map((task) => tas
 const hasReviewTask = (task: AutomationTask) =>
   task.state === 'needs_review' ||
   task.state === 'waiting_target' ||
+  task.state === 'media_review' ||
   reviewTaskIds.value.has(task.id)
 const reviewKind = (task: AutomationTask): ReviewKind => {
   if (task.review_kind) return task.review_kind
   if (task.state === 'waiting_media') return 'screenshot_review'
+  if (task.state === 'media_review') return 'media_review'
   if (task.state === 'waiting_target') return 'target_duplicate_check'
   return task.publish_attempted ? 'target_publish_unknown' : 'result_unknown'
 }
@@ -999,12 +1004,18 @@ const reviewLabels: Record<ReviewKind, string> = {
   target_seeding_check: '已发布 · 补种待核对',
   target_duplicate_check: '目标站查重待核对',
   screenshot_review: '截图待确认',
+  media_review: '媒体待核对',
   result_unknown: '结果待核对',
 }
 const reviewLabel = (task: AutomationTask) =>
   reviewLabels[reviewKind(task)] || taskStatus(task).label
+const maintenanceActionLabel = (task: AutomationTask) => {
+  if (task.state === 'waiting_media') return '核对截图'
+  if (task.state === 'media_review') return '核对资料'
+  return '打开种子维护'
+}
 const reviewInfoHash = (task: AutomationTask) =>
-  ['source_add_unknown', 'target_seeding_check'].includes(reviewKind(task)) &&
+  ['source_add_unknown', 'target_seeding_check', 'media_review'].includes(reviewKind(task)) &&
   /^[a-f0-9]{40}$/i.test(task.info_hash ?? '')
     ? (task.info_hash ?? '')
     : ''
@@ -1032,6 +1043,8 @@ const reviewHint = (task: AutomationTask) => {
       return '核对目标站是否已有这条种子，或用「重新核对」再次查询。'
     case 'screenshot_review':
       return safeMaintenanceUrl(task.review_url) ? '打开种子维护，核对并确认截图。' : ''
+    case 'media_review':
+      return '在 qB 删除前请核对其他目标。'
     default:
       return ''
   }

@@ -144,19 +144,28 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	mpvPath, err := resolveBinary("mpv", "PTNEXUS_MPV_PATH")
-	if err != nil {
-		logx.PlainWarnf("错误：找不到 mpv。请安装 mpv 或设置 PTNEXUS_MPV_PATH。")
-		return nil, err
+	mpvPath, mpvErr := resolveBinary("mpv", "PTNEXUS_MPV_PATH")
+	if mpvErr != nil {
+		if decoder == manualScreenshotDecode {
+			logx.PlainWarnf("错误：找不到 mpv。请安装 mpv 或设置 PTNEXUS_MPV_PATH。")
+			return nil, mpvErr
+		}
+		logx.Warnf("媒体截图", "未找到 mpv，使用 FFmpeg 截帧")
 	}
 	ffmpegPath, err := resolveBinary("ffmpeg", "PTNEXUS_FFMPEG_PATH")
 	if err != nil {
 		logx.PlainWarnf("错误：找不到 ffmpeg。请安装 ffmpeg 或设置 PTNEXUS_FFMPEG_PATH。")
+		if decoder == localOnlyScreenshotDecode {
+			return nil, ErrLocalScreenshotCapture
+		}
 		return nil, err
 	}
 	ffprobePath, err := resolveBinary("ffprobe", "PTNEXUS_FFPROBE_PATH")
 	if err != nil {
 		logx.PlainWarnf("错误：找不到 ffprobe。请安装 ffprobe 或设置 PTNEXUS_FFPROBE_PATH。")
+		if decoder == localOnlyScreenshotDecode {
+			return nil, ErrLocalScreenshotCapture
+		}
 		return nil, err
 	}
 
@@ -169,7 +178,13 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 		logx.PlainWarnf("警告: 智能分析失败，回退到按百分比截图。")
 		duration, err := decoder.probeDurationSeconds(ctx, targetVideoFile)
 		if err != nil || duration <= 0 {
-			logx.PlainWarnf("错误: 获取视频时长失败: %v", err)
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
+			logx.PlainWarnf("错误: 获取视频时长失败: %s", sanitizeCommandErrForLog(err))
+			if decoder == localOnlyScreenshotDecode {
+				return nil, ErrLocalScreenshotCapture
+			}
 			return nil, fmt.Errorf("读取视频时长失败: %w", err)
 		}
 		percents := []float64{0.15, 0.30, 0.50, 0.70, 0.85}
@@ -184,6 +199,12 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 	logx.PlainInfof("正在分析字幕流...")
 	inspection, selectedCandidate, hasSelectedCandidate, err := decoder.resolveLocalSubtitleCandidate(ctx, ffprobePath, targetVideoFile, selectedSubtitleSID)
 	if err != nil {
+		if cause := context.Cause(ctx); cause != nil {
+			return nil, cause
+		}
+		if decoder == localOnlyScreenshotDecode {
+			return nil, ErrLocalScreenshotCapture
+		}
 		return nil, err
 	}
 	subtitleSID := inspection.CurrentSubtitleSID
@@ -209,6 +230,10 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
+
+	prepareFallback := sync.OnceValues(func() (localScreenshotFallback, error) {
+		return prepareLocalScreenshotFallback(ctx, ffmpegPath, ffprobePath, targetVideoFile, tmpDir, subtitleSID, selectedCandidate)
+	})
 
 	type uploadJob struct {
 		Index    int
@@ -281,45 +306,27 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 		logx.PlainInfof("")
 		logx.PlainInfof("--- 处理第 %d/%d 张截图 (%s) ---", i+1, len(points), timeStr)
 
-		if err := decoder.captureRawPNGWithMPV(ctx, mpvPath, targetVideoFile, point, rawPNG, subtitleSID); err != nil {
-			logx.PlainInfof("❌ mpv 截图失败: %s", sanitizeCommandErrForLog(err))
-			continue
+		captureErr := mpvErr
+		if captureErr == nil {
+			captureErr = decoder.captureAndCompressScreenshotWithMPV(ctx, mpvPath, ffmpegPath, ffprobePath,
+				targetVideoFile, point, rawPNG, finalPNG, subtitleSID, progress)
 		}
-		if stat, statErr := os.Stat(rawPNG); statErr != nil || stat.Size() == 0 {
-			logx.PlainInfof("❌ mpv 未生成文件: %s", rawPNG)
-			continue
+		if captureErr != nil {
+			if decoder == manualScreenshotDecode || ctx.Err() != nil {
+				continue
+			}
+			logx.Infof("媒体截图", "第 %d 张改用 FFmpeg 截帧", i+1)
+			fallback, err := prepareFallback()
+			if err == nil {
+				err = fallback.capture(ctx, ffmpegPath, targetVideoFile, point, finalPNG)
+			}
+			if err != nil {
+				logx.Warnf("媒体截图", "第 %d 张 FFmpeg 截帧失败: %s", i+1, err)
+				continue
+			}
+			progress.frameCaptured()
+			logx.Infof("媒体截图", "第 %d 张 FFmpeg 截帧完成", i+1)
 		}
-		progress.frameCaptured()
-
-		isHDR := false
-		if hdr, hdrErr := decoder.detectHDRFromPNG(ctx, ffprobePath, rawPNG); hdrErr == nil {
-			isHDR = hdr
-		} else {
-			logx.PlainInfof("   ⚠️ 检测 HDR 信息失败，假定为 SDR: %v", hdrErr)
-		}
-
-		vfFilter := "format=rgb24"
-		if isHDR {
-			logx.PlainInfof("   🎨 检测到 HDR 原始内容，应用 zscale 色调映射...")
-			vfFilter = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=pc,format=rgb24"
-		} else {
-			logx.PlainInfof("   🎨 检测到 SDR 内容，应用标准 RGB 转换...")
-		}
-
-		startCompress := time.Now()
-		if err := decoder.compressPNGWithFFmpeg(ctx, ffmpegPath, rawPNG, finalPNG, vfFilter); err != nil {
-			logx.PlainInfof("❌ ffmpeg 压缩失败: %s", sanitizeCommandErrForLog(err))
-			continue
-		}
-		compressTime := time.Since(startCompress).Seconds()
-
-		srcSize := fileSizeBytes(rawPNG)
-		dstSize := fileSizeBytes(finalPNG)
-		ratio := 0.0
-		if srcSize > 0 {
-			ratio = float64(dstSize) / float64(srcSize) * 100
-		}
-		logx.PlainInfof("   ✅ 压缩完成: %.2f MB (压缩率 %.1f%%) | 耗时 %.2fs | HDR: %v", float64(dstSize)/1024.0/1024.0, ratio, compressTime, isHDR)
 
 		// 上传不并发截图，但上传并发。
 		jobs <- uploadJob{Index: i, FilePath: finalPNG}
@@ -333,11 +340,16 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 	if err := context.Cause(ctx); err != nil {
 		return nil, err
 	}
+	if decoder == localOnlyScreenshotDecode && uploadTotal == 0 {
+		return nil, ErrLocalScreenshotCapture
+	}
 
+	uploadAttempted := make([]bool, len(points))
 	for res := range results {
 		if res.Index < 0 || res.Index >= len(points) {
 			continue
 		}
+		uploadAttempted[res.Index] = true
 		uploadLogs[res.Index] = res.LogBlock
 		if res.OK {
 			uploadedOK[res.Index] = true
@@ -346,9 +358,12 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 	}
 
 	logx.PlainInfof("")
-	logx.PlainInfof("开始并发上传图片... 并发数: %d, 总数: %d", uploadWorkers, len(points))
+	logx.PlainInfof("开始并发上传图片... 并发数: %d, 总数: %d", uploadWorkers, uploadTotal)
 	successCount := 0
 	for i := 0; i < len(points); i++ {
+		if decoder == localOnlyScreenshotDecode && !uploadAttempted[i] {
+			continue
+		}
 		logx.PlainInfof("")
 		logx.PlainInfof("--- 上传第 %d/%d 张截图 (%s) ---", i+1, len(points), formatSecondHMS(points[i]))
 		if block := strings.TrimSpace(uploadLogs[i]); block != "" {
@@ -377,6 +392,47 @@ func generateLocalScreenshots(ctx context.Context, input ScreenshotGenerateInput
 		return nil, fmt.Errorf("未生成可用截图")
 	}
 	return finalList, nil
+}
+
+// captureAndCompressScreenshotWithMPV 保留既有字幕截帧、基于 PNG 的 HDR 判断和压缩流程。
+func (decoder screenshotDecodeMode) captureAndCompressScreenshotWithMPV(ctx context.Context, mpvPath, ffmpegPath, ffprobePath, videoPath string, second float64, rawPNG, finalPNG string, subtitleSID int, progress *screenshotProgressCounter) error {
+	if err := decoder.captureRawPNGWithMPV(ctx, mpvPath, videoPath, second, rawPNG, subtitleSID); err != nil {
+		logx.PlainInfof("❌ mpv 截图失败: %s", sanitizeCommandErrForLog(err))
+		return err
+	}
+	srcSize := fileSizeBytes(rawPNG)
+	if srcSize <= 0 {
+		logx.PlainInfof("❌ mpv 未生成图片")
+		return errors.New("mpv 未生成图片")
+	}
+	if decoder == manualScreenshotDecode {
+		progress.frameCaptured()
+	}
+
+	isHDR, err := decoder.detectHDRFromPNG(ctx, ffprobePath, rawPNG)
+	if err != nil {
+		logx.PlainInfof("   ⚠️ 检测 HDR 信息失败，假定为 SDR: %s", sanitizeCommandErrForLog(err))
+	}
+	vfFilter := "format=rgb24"
+	if isHDR {
+		logx.PlainInfof("   🎨 检测到 HDR 原始内容，应用 zscale 色调映射...")
+		vfFilter = screenshotHDRToneMap + "," + vfFilter
+	} else {
+		logx.PlainInfof("   🎨 检测到 SDR 内容，应用标准 RGB 转换...")
+	}
+
+	startCompress := time.Now()
+	if err := decoder.compressPNGWithFFmpeg(ctx, ffmpegPath, rawPNG, finalPNG, vfFilter); err != nil {
+		logx.PlainInfof("❌ ffmpeg 压缩失败: %s", sanitizeCommandErrForLog(err))
+		return err
+	}
+	if decoder == localOnlyScreenshotDecode {
+		progress.frameCaptured()
+	}
+	dstSize := fileSizeBytes(finalPNG)
+	ratio := float64(dstSize) / float64(srcSize) * 100
+	logx.PlainInfof("   ✅ 压缩完成: %.2f MB (压缩率 %.1f%%) | 耗时 %.2fs | HDR: %v", float64(dstSize)/1024.0/1024.0, ratio, time.Since(startCompress).Seconds(), isHDR)
+	return nil
 }
 
 func remoteOnlyScreenshotError(downloader downloaderclient.Downloader, err error) error {
@@ -504,6 +560,14 @@ func (decoder screenshotDecodeMode) ffCommand(ctx context.Context, tool string, 
 	return exec.CommandContext(ctx, tool, args...)
 }
 
+// ffVideoCommand 禁止自动截图用清单文件再次读取下载目录中的其他媒体。
+func (decoder screenshotDecodeMode) ffVideoCommand(ctx context.Context, tool string, args ...string) *exec.Cmd {
+	if decoder == localOnlyScreenshotDecode {
+		args = append([]string{"-format_whitelist", fallbackVideoFormats}, args...)
+	}
+	return decoder.ffCommand(ctx, tool, args...)
+}
+
 func resolveBinary(binName, envKey string) (string, error) {
 	if envKey != "" {
 		if configured := strings.TrimSpace(os.Getenv(envKey)); configured != "" {
@@ -527,7 +591,7 @@ func (decoder screenshotDecodeMode) probeDurationSeconds(ctx context.Context, ta
 	if err != nil {
 		return 0, err
 	}
-	cmd := decoder.ffCommand(ctx,
+	cmd := decoder.ffVideoCommand(ctx,
 		ffprobePath,
 		"-v", "error",
 		"-show_entries", "format=duration",

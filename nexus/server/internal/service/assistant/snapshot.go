@@ -65,8 +65,8 @@ func readProjectSnapshot(ctx context.Context, db *gorm.DB, downloaders func(bool
 	}
 	for _, row := range counts {
 		switch row.State {
-		case "needs_review":
-			snapshot.AutomationReview = row.Total
+		case "needs_review", "media_review":
+			snapshot.AutomationReview += row.Total
 		case "succeeded":
 			snapshot.AutomationSucceeded = row.Total
 		case "failed":

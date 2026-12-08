@@ -19,6 +19,8 @@ var (
 const (
 	// AutomationStateWaitingMedia 等待客户端下载器补全资料，由后台继续轮询。
 	AutomationStateWaitingMedia = "waiting_media"
+	// AutomationStateMediaReview 已停止自动补资料，保留下载供人工核对。
+	AutomationStateMediaReview = "media_review"
 	// AutomationStateWaitingTarget 等待重新核对未知的目标站结果，尚未上传。
 	AutomationStateWaitingTarget = "waiting_target"
 	// AutomationStateSkippedMedia 表示自动化规则已排除该资源，保留原下载。
@@ -115,6 +117,7 @@ type AutomationTask struct {
 	LeaseUntil                int64    `json:"-"`
 	LastPolledAt              int64    `json:"-" gorm:"index"`
 	MediaRetryAt              int64    `json:"-"`
+	MediaFailures             int      `json:"-" gorm:"not null;default:0"`
 	CreatedAt                 int64    `json:"created_at"`
 	UpdatedAt                 int64    `json:"updated_at"`
 }
@@ -187,7 +190,7 @@ func (r *AutomationRepository) FinishRun(id, status, message string, selected in
 // automationDownloadStates 包含已开始下载或已进入其后阶段的旧任务，兼容缺少下载标记的记录。
 var automationDownloadStates = []string{
 	"downloading", "preparing", AutomationStateWaitingMedia, "ready", "queued_publish", "publishing",
-	"published", "seeding", "succeeded", "reconciling", "needs_review", AutomationStateWaitingBatch, AutomationStateDuplicateCleanup,
+	"published", "seeding", "succeeded", "reconciling", "needs_review", AutomationStateMediaReview, AutomationStateWaitingBatch, AutomationStateDuplicateCleanup,
 }
 
 var automationRunnableStates = []string{
@@ -393,7 +396,7 @@ func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 	err := r.db.Model(&AutomationTask{}).
 		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, snapshot").
 		Where("state IN ? OR (state = ? AND (message LIKE ? OR message LIKE ?))",
-			[]string{"needs_review", AutomationStateWaitingTarget}, AutomationStateWaitingMedia,
+			[]string{"needs_review", AutomationStateWaitingTarget, AutomationStateMediaReview}, AutomationStateWaitingMedia,
 			"已有人工截图待确认%", "%请在原生资料页%确认截图%").
 		Order("updated_at DESC").Order("id ASC").Find(&rows).Error
 	return rows, err
@@ -432,7 +435,7 @@ func (r *AutomationRepository) RecentAutomationOutcomes(since int64) ([]Automati
 	rows := []AutomationTaskProgress{}
 	err := r.db.Model(&AutomationTask{}).Select(automationProgressColumns).
 		Where("state IN ? AND updated_at >= ? AND (publish_attempted = ? OR publish_attempted IS NULL)",
-			[]string{"failed", "cancelled", AutomationStateAlreadyExists, "needs_review"}, since, false).
+			[]string{"failed", "cancelled", AutomationStateAlreadyExists, "needs_review", AutomationStateMediaReview}, since, false).
 		Order("updated_at DESC").Order("id ASC").Limit(20).Find(&rows).Error
 	return rows, err
 }
@@ -593,7 +596,7 @@ func (r *AutomationRepository) Cancel(id string, now time.Time) error {
 	})
 }
 
-// Retry 仅恢复未尝试上传的失败或查重待核对任务，失败任务重新核对当月可用名额。
+// Retry 恢复未尝试发布的失败或待核对任务，重新占位前核对月度名额。
 func (r *AutomationRepository) Retry(id string, now time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockAutomationPlugin(tx); err != nil {
@@ -614,10 +617,14 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, "id = ?", id).Error; err != nil {
 			return err
 		}
-		if (task.State != "failed" && task.State != AutomationStateWaitingTarget) || task.PublishAttempted || task.BatchDuplicate || task.DuplicateCleanupAttempted {
+		mediaReview := task.State == AutomationStateMediaReview
+		if (task.State != "failed" && task.State != AutomationStateWaitingTarget && !mediaReview) || task.PublishAttempted || task.BatchDuplicate || task.DuplicateCleanupAttempted {
 			return ErrAutomationFence
 		}
-		if task.State == "failed" && flags.MonthlyLimit > 0 {
+		if mediaReview && (task.QueueID != nil || (!task.DownloadAttempted && task.SourceTaskID == "")) {
+			return ErrAutomationFence
+		}
+		if (task.State == "failed" || mediaReview) && flags.MonthlyLimit > 0 {
 			if err := lockAutomationQuotaMonth(tx, task.Month); err != nil {
 				return err
 			}
@@ -655,14 +662,19 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 			}
 			next = "queued_publish"
 		}
-		result := tx.Model(&AutomationTask{}).Where("id = ? AND state = ? AND publish_attempted = ?", id, task.State, false).Updates(map[string]any{"state": next, "explicit": true, "message": "用户重试，沿用原有预留", "lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
+		message := "用户重试，沿用原有预留"
+		if mediaReview {
+			next, message = "preparing", "重新核对媒体资料"
+		}
+		result := tx.Model(&AutomationTask{}).Where("id = ? AND state = ? AND publish_attempted = ?", id, task.State, false).
+			Updates(map[string]any{"state": next, "explicit": true, "message": message, "media_failures": 0, "media_retry_at": 0, "lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected != 1 {
 			return ErrAutomationFence
 		}
-		if task.BatchCheck && task.RunID != "" && next != "queued_publish" {
+		if task.BatchCheck && task.RunID != "" && next != "queued_publish" && !mediaReview {
 			return tx.Model(&AutomationRun{}).
 				Where("id = ? AND month = ? AND status IN ?", task.RunID, task.Month, []string{"completed", "failed"}).
 				Updates(map[string]any{"status": "batch_active", "finished_at": 0, "message": "已登记原批次任务重试"}).Error

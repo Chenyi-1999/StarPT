@@ -28,6 +28,7 @@ const needReviewReasons: Record<string, string> = {
   needs_review: '结果需要人工核对',
   waiting_target: '目标站查重待核对',
   waiting_media: '资料需要人工确认',
+  media_review: '媒体待核对',
 }
 
 function taskDecoder(ring: RingID, pluginId: string) {
