@@ -151,9 +151,15 @@ func (client *qbClient) tjuptFeedTorrentRows(ctx context.Context, query url.Valu
 	return rows, nil
 }
 
+// TjuptFeedAddOptions 是单个北洋园种子投种时的上传限速和队列设置。
+type TjuptFeedAddOptions struct {
+	UploadLimitMBps int
+	AddToTopOfQueue bool
+}
+
 // AddTjuptFeedTorrent 通过原生 qB API 提交单个已验证的北洋园种子。试运行以停止状态入队。
 // 投种前核对哈希，投种后要求对应添加回执及哈希、状态、标签、分类的读回一致。
-func (d Downloader) AddTjuptFeedTorrent(ctx context.Context, data []byte, filename, savePath string, paused bool, tags []string, category, hash string, uploadLimitMBps int) (*TaggedQBTorrent, error) {
+func (d Downloader) AddTjuptFeedTorrent(ctx context.Context, data []byte, filename, savePath string, paused bool, tags []string, category, hash string, options TjuptFeedAddOptions) (*TaggedQBTorrent, error) {
 	hash, valid := normalizeTjuptFeedHash(hash)
 	meta, err := acquirefetch.ParseTorrentMeta(data)
 	if !valid || err != nil || meta.InfoHash != hash {
@@ -178,7 +184,10 @@ func (d Downloader) AddTjuptFeedTorrent(ctx context.Context, data []byte, filena
 		"tags":          strings.Join(tags, ","),
 		"category":      category,
 	}
-	uploadLimitBytes := normalizeUploadLimitBytes(uploadLimitMBps)
+	if options.AddToTopOfQueue {
+		fields["addToTopOfQueue"] = "true"
+	}
+	uploadLimitBytes := normalizeUploadLimitBytes(options.UploadLimitMBps)
 	if uploadLimitBytes > 0 {
 		fields["upLimit"] = strconv.Itoa(uploadLimitBytes)
 	}

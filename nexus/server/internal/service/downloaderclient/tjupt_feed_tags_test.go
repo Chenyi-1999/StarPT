@@ -51,7 +51,7 @@ func TestTjuptDisplayTagAddKeepsLegacyCallersCompatible(t *testing.T) {
 			defer server.Close()
 			data, _ := tjuptMockTorrent()
 			d := Downloader{Type: "qbittorrent", Enabled: true, Host: server.URL, APIKey: "fake-test-api-key"}
-			_, err := d.AddTjuptFeedTorrent(context.Background(), data, "x.torrent", "", false, tc.tags, "", hash, 0)
+			_, err := d.AddTjuptFeedTorrent(context.Background(), data, "x.torrent", "", false, tc.tags, "", hash, TjuptFeedAddOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}

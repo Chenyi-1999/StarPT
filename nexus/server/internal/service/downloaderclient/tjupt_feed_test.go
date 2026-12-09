@@ -40,12 +40,15 @@ func TestTjuptFeedNativeAdd(t *testing.T) {
 		legacy          bool
 		outcome         string
 		uploadLimitMBps int
+		addToTopOfQueue bool
 		wantUnconfirmed bool
 		wantReadback    bool
 	}{
 		{name: "qB 5.3.1 stopped, JSON ack", trial: true, wantReadback: true},
 		{name: "qB 4.x paused, fixed ack", trial: true, legacy: true, wantReadback: true},
 		{name: "qB 5.3.1 normal download", wantReadback: true},
+		{name: "prioritize running new torrent", addToTopOfQueue: true, wantReadback: true},
+		{name: "prioritize stopped trial torrent", trial: true, legacy: true, addToTopOfQueue: true, wantReadback: true},
 		{name: "positive upload cap", trial: true, uploadLimitMBps: 2, wantReadback: true},
 		{name: "upload cap readback mismatch", uploadLimitMBps: 2, outcome: "wrong upload limit", wantUnconfirmed: true, wantReadback: true},
 		{name: "upload cap disabled", uploadLimitMBps: 0, wantReadback: true},
@@ -114,6 +117,11 @@ func TestTjuptFeedNativeAdd(t *testing.T) {
 							t.Errorf("%s = %q, want %q", key, got, want)
 						}
 					}
+					priority, present := r.MultipartForm.Value["addToTopOfQueue"]
+					if tc.addToTopOfQueue && (len(priority) != 1 || priority[0] != "true") ||
+						!tc.addToTopOfQueue && present {
+						t.Errorf("addToTopOfQueue = %q, enabled = %v", priority, tc.addToTopOfQueue)
+					}
 					wantUpLimit := ""
 					if tc.uploadLimitMBps > 0 {
 						wantUpLimit = fmt.Sprint(tc.uploadLimitMBps * 1024 * 1024)
@@ -154,7 +162,10 @@ func TestTjuptFeedNativeAdd(t *testing.T) {
 			}))
 			defer server.Close()
 			d := Downloader{Type: "qbittorrent", Enabled: true, Host: server.URL, APIKey: "fake-tjupt-token"}
-			result, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", tc.trial, []string{"seeding", tjuptMockMarker, "starpt-tjupt"}, tjuptMockCategory, strings.ToUpper(hash), tc.uploadLimitMBps)
+			result, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", tc.trial, []string{"seeding", tjuptMockMarker, "starpt-tjupt"}, tjuptMockCategory, strings.ToUpper(hash), TjuptFeedAddOptions{
+				UploadLimitMBps: tc.uploadLimitMBps,
+				AddToTopOfQueue: tc.addToTopOfQueue,
+			})
 			if tc.wantUnconfirmed {
 				if !errors.Is(err, ErrTjuptFeedUnconfirmed) || result != nil {
 					t.Errorf("result = %+v, err = %v, want unconfirmed", result, err)
@@ -191,15 +202,15 @@ func TestTjuptFeedRejectsWritesBeforeDispatch(t *testing.T) {
 	}))
 	defer server.Close()
 	d := Downloader{Type: "qbittorrent", Enabled: true, Host: server.URL, APIKey: "unrelated-fixture-token"}
-	if _, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", strings.Repeat("a", 40), 0); err == nil || calls.Load() != 0 {
+	if _, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", strings.Repeat("a", 40), TjuptFeedAddOptions{AddToTopOfQueue: true}); err == nil || calls.Load() != 0 {
 		t.Fatalf("invalid metainfo hash reached qB: %v", err)
 	}
-	if _, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", hash, 0); !errors.Is(err, ErrTjuptFeedAlreadyExists) || calls.Load() != 1 {
+	if _, err := d.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", hash, TjuptFeedAddOptions{AddToTopOfQueue: true}); !errors.Is(err, ErrTjuptFeedAlreadyExists) || calls.Load() != 1 {
 		t.Fatalf("manual qB task did not block add: %v", err)
 	}
 	deny := errors.New("schedule disabled")
 	guarded := d.WithEffectGuard(func() error { return deny })
-	if _, err := guarded.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", hash, 0); !errors.Is(err, deny) || calls.Load() != 2 {
+	if _, err := guarded.AddTjuptFeedTorrent(context.Background(), meta, "fixture.torrent", "", false, nil, "", hash, TjuptFeedAddOptions{AddToTopOfQueue: true}); !errors.Is(err, deny) || calls.Load() != 2 {
 		t.Fatalf("disabled schedule did not prevent write: %v", err)
 	}
 }

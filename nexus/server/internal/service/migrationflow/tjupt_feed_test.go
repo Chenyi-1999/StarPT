@@ -51,6 +51,7 @@ type tjuptFeedFakeQB struct {
 	beforeWrite     func()
 	adds            []bool
 	uploadLimits    []int
+	addToTopOfQueue []bool
 	starts          []string
 	unknown         bool
 	removes         []string
@@ -84,7 +85,7 @@ func (d *tjuptFeedFakeQB) TjuptFeedTorrents(_ context.Context, hashes []string) 
 	return result, d.lookupErr
 }
 
-func (d *tjuptFeedFakeQB) AddTjuptFeedTorrent(_ context.Context, _ []byte, _, savePath string, paused bool, tags []string, category, hash string, uploadLimitMBps int) (*downloaderclient.TaggedQBTorrent, error) {
+func (d *tjuptFeedFakeQB) AddTjuptFeedTorrent(_ context.Context, _ []byte, _, savePath string, paused bool, tags []string, category, hash string, options downloaderclient.TjuptFeedAddOptions) (*downloaderclient.TaggedQBTorrent, error) {
 	if _, exists := d.rows[hash]; exists {
 		return nil, downloaderclient.ErrTjuptFeedAlreadyExists
 	}
@@ -95,7 +96,8 @@ func (d *tjuptFeedFakeQB) AddTjuptFeedTorrent(_ context.Context, _ []byte, _, sa
 		return nil, err
 	}
 	d.adds = append(d.adds, paused)
-	d.uploadLimits = append(d.uploadLimits, uploadLimitMBps)
+	d.uploadLimits = append(d.uploadLimits, options.UploadLimitMBps)
+	d.addToTopOfQueue = append(d.addToTopOfQueue, options.AddToTopOfQueue)
 	if d.unknown {
 		return nil, downloaderclient.ErrTjuptFeedUnconfirmed
 	}
@@ -304,6 +306,86 @@ func TestTjuptFeedSettingsArePersistentMaskedAndDefaultOff(t *testing.T) {
 	after, err = feed.View(ctx)
 	if err != nil || after.HNRConfigured || !after.RSSConfigured {
 		t.Fatalf("clear H&R Token must preserve RSS: %#v, %v", after, err)
+	}
+}
+
+func TestTjuptFeedQueuePriority(t *testing.T) {
+	ctx := context.Background()
+	db, plugin, dir := newTjuptFeedTest(t)
+	feed, err := NewTjuptFeed(db, plugin, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySettings, err := decodeTjuptFeedSettings("{}")
+	if err != nil || legacySettings.AddToTopOfQueue {
+		t.Fatalf("legacy policy must leave queue priority off: %+v, %v", legacySettings, err)
+	}
+
+	input := configureTjuptFeedTest(t, feed)
+	capacity := 2
+	input.ActiveLimit = &capacity
+	if err := feed.Save(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	site := &tjuptFeedFakeSite{items: []tjupt.Torrent{
+		{Hash: first, SizeBytes: tjuptGiB, Data: []byte{1}},
+		{Hash: second, SizeBytes: tjuptGiB, Data: []byte{1}},
+	}}
+	qb := &tjuptFeedFakeQB{rows: make(map[string]downloaderclient.TaggedQBTorrent)}
+	attachTjuptFeedTest(feed, site, qb)
+
+	trial, err := feed.Trial(ctx)
+	if err != nil || trial.Added != 1 || len(qb.addToTopOfQueue) != 1 || qb.addToTopOfQueue[0] || !qb.adds[0] {
+		t.Fatalf("default trial add must be paused with ordinary queue placement: %+v, priority=%v, %v", trial, qb.addToTopOfQueue, err)
+	}
+	if err := json.Unmarshal([]byte(`{"add_to_top_of_queue":true}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Save(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	input.AddToTopOfQueue, input.RSSURL, input.HNRToken = nil, "", ""
+	if err := feed.Save(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.SetSiteUploadLimit(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	feed, err = NewTjuptFeed(db, plugin, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := feed.View(ctx)
+	if err != nil || !view.Settings.AddToTopOfQueue || !view.Settings.UseSiteUploadLimit {
+		t.Fatalf("queue priority lost after an omitted field, upload-limit toggle or reopen: %+v, %v", view.Settings, err)
+	}
+	if err := feed.SetSiteUploadLimit(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+
+	attachTjuptFeedTest(feed, site, qb)
+	if err := feed.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	result, err := feed.run(ctx, false)
+	if err != nil || result.Added != 1 || len(qb.addToTopOfQueue) != 2 || !qb.addToTopOfQueue[1] ||
+		qb.adds[1] || len(qb.starts) != 1 || qb.starts[0] != first || !qb.rows[second].TjuptFeedStarted() {
+		t.Fatalf("only the new formal add must be prioritized; the existing trial resumes in place: %+v, priority=%v, starts=%v, %v",
+			result, qb.addToTopOfQueue, qb.starts, err)
+	}
+	if err := feed.SetEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(`{"add_to_top_of_queue":false}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.Save(ctx, input); err != nil {
+		t.Fatal(err)
+	}
+	view, err = feed.View(ctx)
+	if err != nil || view.Settings.AddToTopOfQueue {
+		t.Fatalf("explicit false must turn the setting off: %+v, %v", view.Settings, err)
 	}
 }
 

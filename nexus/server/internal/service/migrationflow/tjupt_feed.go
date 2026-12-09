@@ -30,6 +30,7 @@ type TjuptFeedSettings struct {
 	Tags               string  `json:"tags"`
 	Category           string  `json:"category"`
 	SavePath           string  `json:"save_path"`
+	AddToTopOfQueue    bool    `json:"add_to_top_of_queue"`
 	CleanupEnabled     bool    `json:"cleanup_enabled"`
 	UploadThresholdKiB int     `json:"upload_threshold_kib"`
 	LowSpeedMinutes    int     `json:"low_speed_minutes"`
@@ -43,6 +44,7 @@ type TjuptFeedInput struct {
 	ClearRSS           bool   `json:"clear_rss"`
 	ClearHNRToken      bool   `json:"clear_hnr_token"`
 	ActiveLimit        *int   `json:"active_limit"`
+	AddToTopOfQueue    *bool  `json:"add_to_top_of_queue"`
 	CleanupEnabled     *bool  `json:"cleanup_enabled"`
 	UploadThresholdKiB *int   `json:"upload_threshold_kib"`
 	LowSpeedMinutes    *int   `json:"low_speed_minutes"`
@@ -215,6 +217,10 @@ func (f *TjuptFeed) Save(ctx context.Context, input TjuptFeedInput) error {
 		return err
 	}
 	s := input.TjuptFeedSettings
+	s.AddToTopOfQueue = current.AddToTopOfQueue
+	if input.AddToTopOfQueue != nil {
+		s.AddToTopOfQueue = *input.AddToTopOfQueue
+	}
 	s.ActiveLimit = current.ActiveLimit
 	if input.ActiveLimit != nil {
 		s.ActiveLimit = *input.ActiveLimit

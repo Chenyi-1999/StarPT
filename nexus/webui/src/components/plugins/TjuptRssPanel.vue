@@ -38,6 +38,7 @@ type FeedSettings = {
   cleanup_enabled: boolean
   upload_threshold_kib: number
   low_speed_minutes: number
+  add_to_top_of_queue?: boolean
   use_site_upload_limit?: boolean
 }
 type RunResult = {
@@ -93,6 +94,7 @@ function editableSettings(settings: FeedSettings): FeedSettings {
       .filter((tag) => tag && tag !== '北洋园' && tag !== 'starpt-tjupt').join(', '),
     category: settings.category ?? '',
     save_path: settings.save_path ?? '',
+    add_to_top_of_queue: settings.add_to_top_of_queue ?? false,
     cleanup_enabled: settings.cleanup_enabled ?? false,
     upload_threshold_kib: settings.upload_threshold_kib ?? 100,
     low_speed_minutes: settings.low_speed_minutes ?? 60,
@@ -439,8 +441,19 @@ onUnmounted(() => window.clearInterval(pollTimer))
             <span>保存目录</span>
             <input v-model="draft.save_path" type="text" placeholder="留空使用 qB 默认目录" />
           </label>
+          <div class="queue-setting">
+            <label class="setting-toggle">
+              <input
+                v-model="draft.add_to_top_of_queue"
+                type="checkbox"
+                aria-describedby="tjupt-queue-help"
+              />
+              <span>新种子队列置顶</span>
+            </label>
+            <small id="tjupt-queue-help" class="help-text">qB 启用种子排队时，新任务会排到队首。</small>
+          </div>
           <div class="cleanup-settings">
-            <label class="cleanup-toggle">
+            <label class="setting-toggle">
               <input v-model="draft.cleanup_enabled" type="checkbox" />
               <span>HR 达标后按低速条件自动清理任务</span>
             </label>
@@ -661,7 +674,16 @@ onUnmounted(() => window.clearInterval(pollTimer))
   border-radius: 10px;
   background: var(--star-surface-muted, #17203a);
 }
-.cleanup-toggle {
+.queue-setting {
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  min-width: 0;
+}
+.queue-setting > .help-text {
+  margin: 0;
+}
+.setting-toggle {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -670,7 +692,7 @@ onUnmounted(() => window.clearInterval(pollTimer))
   font-size: .9rem;
   font-weight: 600;
 }
-.cleanup-toggle input {
+.setting-toggle input {
   width: 18px;
   height: 18px;
   margin: 0;

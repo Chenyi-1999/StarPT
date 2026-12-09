@@ -24,7 +24,7 @@ const tjuptFeedPendingSeconds = 600
 
 type tjuptFeedDownloader interface {
 	TjuptFeedTorrents(context.Context, []string) (map[string]downloaderclient.TaggedQBTorrent, error)
-	AddTjuptFeedTorrent(context.Context, []byte, string, string, bool, []string, string, string, int) (*downloaderclient.TaggedQBTorrent, error)
+	AddTjuptFeedTorrent(context.Context, []byte, string, string, bool, []string, string, string, downloaderclient.TjuptFeedAddOptions) (*downloaderclient.TaggedQBTorrent, error)
 	ResumeTjuptFeedTorrent(context.Context, string, int64, string, string) (*downloaderclient.TaggedQBTorrent, error)
 	RemoveTjuptFeedTorrent(context.Context, string, int64, string, int64) error
 	EnsureTjuptFeedDisplayTag(context.Context, string, int64, string) error
@@ -299,7 +299,10 @@ func (c *tjuptFeedCycle) add(ctx context.Context, sourceID string, meta tjupt.To
 		return "", nil
 	}
 	receipt, err := c.newAdder().AddTjuptFeedTorrent(ctx, meta.Data, task.Hash+".torrent",
-		c.cfg.SavePath, c.trial, append(tjuptFeedTags(c.cfg.Tags), task.Marker), c.cfg.Category, task.Hash, uploadLimitMBps)
+		c.cfg.SavePath, c.trial, append(tjuptFeedTags(c.cfg.Tags), task.Marker), c.cfg.Category, task.Hash, downloaderclient.TjuptFeedAddOptions{
+			UploadLimitMBps: uploadLimitMBps,
+			AddToTopOfQueue: c.cfg.AddToTopOfQueue,
+		})
 	if err == nil && (!tjuptFeedReceiptMatches(task, receipt) || (c.trial && !receipt.TjuptFeedStopped()) ||
 		(!c.trial && !receipt.TjuptFeedStarted())) {
 		err = downloaderclient.ErrTjuptFeedUnconfirmed
