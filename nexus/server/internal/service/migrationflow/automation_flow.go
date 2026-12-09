@@ -201,7 +201,7 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			}
 			return
 		}
-		if err = d.AddSourceTorrent(candidate.Torrent, task.ID+".torrent", task.SavePath, task.InfoHash); err != nil {
+		if err = d.AddSourceTorrent(candidate.Torrent, task.ID+".torrent", task.SavePath, task.InfoHash, snapshot.Settings.SourceDownloadCategory); err != nil {
 			if gateRefusedSourceAdd {
 				// AddSourceTorrent has one write; a guard refusal proves it was never sent.
 				_ = s.repo.RestoreUnsentAutomationDownload(task, s.now())

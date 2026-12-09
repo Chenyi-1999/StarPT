@@ -996,6 +996,22 @@ func (r *AutomationRepository) ClaimRun(id, token string, now time.Time) (Automa
 	return row, err
 }
 
+// FreezeRunSnapshot 将扫描前解析出的下载目录持久化，同一租约只接受读取到的原始快照。
+func (r *AutomationRepository) FreezeRunSnapshot(run AutomationRun, snapshot string, now time.Time) error {
+	res := r.db.Model(&AutomationRun{}).
+		Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ? AND execute = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning", true).
+		Where("snapshot = ?", run.Snapshot).
+		Where("EXISTS (?)", automationPluginEnabledQuery(r.db)).
+		Update("snapshot", snapshot)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrAutomationFence
+	}
+	return nil
+}
+
 // FinishRunLeased 只有当前扫描工作者能保存候选与扫描结论。
 func (r *AutomationRepository) FinishRunLeased(run AutomationRun, status, message, candidates string, selected int, now time.Time) error {
 	res := r.db.Model(&AutomationRun{}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning").Updates(map[string]any{"status": status, "message": message, "candidates_json": candidates, "selected": selected, "finished_at": now.UnixMilli(), "lease_token": "", "lease_until": 0})

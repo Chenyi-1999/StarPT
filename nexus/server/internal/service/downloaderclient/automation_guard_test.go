@@ -44,7 +44,7 @@ func TestDisableAfterStateReadPreventsAddPOST(t *testing.T) {
 		}
 		return nil
 	})
-	if downloader.AddSourceTorrent(data, "fixture.torrent", "/nas/data", meta.InfoHash) == nil {
+	if downloader.AddSourceTorrent(data, "fixture.torrent", "/nas/data", meta.InfoHash, "") == nil {
 		t.Fatal("revoked effect accepted")
 	}
 	if writes.Load() != 0 {
@@ -77,7 +77,7 @@ func TestAutomationAddRejectsPreexistingHash(t *testing.T) {
 	}))
 	defer server.Close()
 	downloader := Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}
-	err = downloader.AddSourceTorrent(data, "fixture.torrent", "/nas/data", meta.InfoHash)
+	err = downloader.AddSourceTorrent(data, "fixture.torrent", "/nas/data", meta.InfoHash, "")
 	if !errors.Is(err, ErrAutomationSourceExists) || writes.Load() != 0 {
 		t.Fatalf("preexisting source was not rejected before POST: %v writes=%d", err, writes.Load())
 	}

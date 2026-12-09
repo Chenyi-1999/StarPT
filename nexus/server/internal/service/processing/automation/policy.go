@@ -17,31 +17,33 @@ const MaxBatchIntervalSeconds = math.MaxInt32
 
 // Settings 定义安全默认值。全局执行与自动发布开关相互独立。
 type Settings struct {
-	Enabled              bool    `json:"enabled"`
-	AutoPublish          bool    `json:"auto_publish"`
-	ScheduleEnabled      bool    `json:"schedule_enabled"`
-	ScheduleDay          int     `json:"schedule_day"`
-	ScheduleTime         string  `json:"schedule_time"`
-	Timezone             string  `json:"timezone"`
-	MonthlyLimit         int     `json:"monthly_limit"`
-	BatchSize            int     `json:"batch_size"`
-	BatchIntervalSeconds int     `json:"batch_interval_seconds"`
-	DuplicateAction      string  `json:"duplicate_action"`
-	DuplicateDirectory   string  `json:"duplicate_directory"`
-	MinSizeGiB           float64 `json:"min_size_gib"`
-	MaxSizeGiB           float64 `json:"max_size_gib"`
-	MinSeeders           int     `json:"min_seeders"`
-	MinLeechers          int     `json:"min_leechers"`
-	ReserveSpaceGiB      float64 `json:"reserve_space_gib"`
-	PreferOfficial       bool    `json:"prefer_official"`        // 兼容旧客户端；官种资格始终验证。
-	TargetAbsentPriority bool    `json:"target_absent_priority"` // 兼容旧客户端；目标查重始终验证。
-	SourceSite           string  `json:"source_site"`
-	TargetSite           string  `json:"target_site"`
-	DownloaderID         string  `json:"downloader_id"`
-	SavePath             string  `json:"save_path"`
-	TargetTags           string  `json:"target_tags"`
-	TargetCategory       string  `json:"target_category"`
-	TargetSavePath       string  `json:"target_save_path"`
+	Enabled                bool    `json:"enabled"`
+	AutoPublish            bool    `json:"auto_publish"`
+	ScheduleEnabled        bool    `json:"schedule_enabled"`
+	ScheduleDay            int     `json:"schedule_day"`
+	ScheduleTime           string  `json:"schedule_time"`
+	Timezone               string  `json:"timezone"`
+	MonthlyLimit           int     `json:"monthly_limit"`
+	BatchSize              int     `json:"batch_size"`
+	BatchIntervalSeconds   int     `json:"batch_interval_seconds"`
+	DuplicateAction        string  `json:"duplicate_action"`
+	DuplicateDirectory     string  `json:"duplicate_directory"`
+	MinSizeGiB             float64 `json:"min_size_gib"`
+	MaxSizeGiB             float64 `json:"max_size_gib"`
+	MinSeeders             int     `json:"min_seeders"`
+	MinLeechers            int     `json:"min_leechers"`
+	ReserveSpaceGiB        float64 `json:"reserve_space_gib"`
+	PreferOfficial         bool    `json:"prefer_official"`        // 兼容旧客户端；官种资格始终验证。
+	TargetAbsentPriority   bool    `json:"target_absent_priority"` // 兼容旧客户端；目标查重始终验证。
+	SourceSite             string  `json:"source_site"`
+	TargetSite             string  `json:"target_site"`
+	DownloaderID           string  `json:"downloader_id"`
+	SavePath               string  `json:"save_path"`
+	SourceDownloadCategory string  `json:"source_download_category"`
+	SourceUseCategoryPath  bool    `json:"source_use_category_path"`
+	TargetTags             string  `json:"target_tags"`
+	TargetCategory         string  `json:"target_category"`
+	TargetSavePath         string  `json:"target_save_path"`
 
 	TargetSites []string `json:"target_sites"`
 }
@@ -134,6 +136,7 @@ func MergeSettings(current Settings, patch map[string]any) (Settings, error) {
 	if err = json.Unmarshal(data, &next); err != nil {
 		return current, errors.New("自动化设置类型错误")
 	}
+	next.SourceDownloadCategory = strings.TrimSpace(next.SourceDownloadCategory)
 	next.TargetTags = strings.TrimSpace(next.TargetTags)
 	next.TargetCategory = strings.TrimSpace(next.TargetCategory)
 	next.TargetSavePath = strings.TrimSpace(next.TargetSavePath)
@@ -154,6 +157,12 @@ func (s *Settings) normalizeTargets() {
 
 // Validate 拒绝会破坏配额、调度或路径约束的配置。
 func Validate(s Settings) error {
+	if strings.ContainsAny(s.SourceDownloadCategory+s.SavePath, "\x00\r\n") {
+		return errors.New("源种下载设置不能包含换行或空字符")
+	}
+	if s.SourceUseCategoryPath && strings.TrimSpace(s.SourceDownloadCategory) == "" {
+		return errors.New("使用分类目录前需选择源种下载分类")
+	}
 	if strings.ContainsAny(s.TargetTags+s.TargetCategory+s.TargetSavePath, "\x00\r\n") {
 		return errors.New("目标做种设置不能包含换行或空字符")
 	}
@@ -173,7 +182,7 @@ func Validate(s Settings) error {
 		if !path.IsAbs(destination) || path.Clean(destination) != destination || strings.TrimSpace(s.DuplicateDirectory) != s.DuplicateDirectory || strings.ContainsAny(destination, "\\:\x00\r\n") {
 			return errors.New("移动重复种子需要填写下载器内规范的 Linux 绝对目录")
 		}
-		if destination == strings.TrimRight(s.SavePath, "/") {
+		if !s.SourceUseCategoryPath && destination == strings.TrimRight(s.SavePath, "/") {
 			return errors.New("重复目录须与下载保存目录不同")
 		}
 	default:
@@ -214,8 +223,8 @@ func Validate(s Settings) error {
 	if len(targets) > 1 && s.DuplicateAction != "keep" {
 		return errors.New("多目标同时转种时，重复处理请选择保留下载")
 	}
-	if s.Enabled && (strings.TrimSpace(s.DownloaderID) == "" || strings.TrimSpace(s.SavePath) == "") {
-		return errors.New("启用前需选择原生下载器与保存目录")
+	if s.Enabled && strings.TrimSpace(s.DownloaderID) == "" {
+		return errors.New("启用前需选择原生下载器")
 	}
 	return nil
 }

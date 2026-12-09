@@ -78,6 +78,19 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 	}
 	observed := s.migrate.observeTask("candidate_scan", "执行自动化候选扫描", automationPluginRoute)
 	defer observed.finish(false, "候选扫描未完成", "")
+	if run.Execute {
+		err := s.freezeAutomationSourcePath(ctx, run, &snapshot)
+		if errors.Is(s.requirePluginEnabled(ctx), repository.ErrAutomationPluginDisabled) {
+			_ = s.repo.PauseRunLeased(run, run.Selected)
+			observed.finish(false, "自动转种插件已停用，扫描等待恢复", "")
+			return
+		}
+		if err != nil {
+			_ = s.repo.FinishRunLeased(run, "failed", err.Error(), "[]", run.Selected, s.now())
+			observed.finish(false, err.Error(), "")
+			return
+		}
+	}
 	rows, err := s.scanAutomationTargets(ctx, snapshot.Route, observed, excludedIDs)
 	if run.Execute && errors.Is(s.requirePluginEnabled(ctx), repository.ErrAutomationPluginDisabled) {
 		_ = s.repo.PauseRunLeased(run, run.Selected)

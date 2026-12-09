@@ -211,11 +211,15 @@ func TestAutomationRunIsDurableIntentWithoutNetworkInsideMachineTransaction(t *t
 }
 
 type automationFakeDownloader struct {
-	status    downloaderclient.AutomationTorrentStatus
-	statusErr error
-	complete  bool
-	calls     int
-	adds      int
+	status      downloaderclient.AutomationTorrentStatus
+	statusErr   error
+	complete    bool
+	calls       int
+	adds        int
+	addCategory string
+	options     downloaderclient.AutomationDownloadOptions
+	optionCalls int
+	optionErr   error
 }
 
 func (f *automationFakeDownloader) TorrentStatus(string) (downloaderclient.AutomationTorrentStatus, error) {
@@ -230,10 +234,16 @@ func (f *automationFakeDownloader) Trackers(string) ([]downloaderclient.Automati
 	f.calls++
 	return nil, nil
 }
-func (f *automationFakeDownloader) AddSourceTorrent([]byte, string, string, string) error {
+func (f *automationFakeDownloader) AddSourceTorrent(_ []byte, _, _, _, category string) error {
 	f.calls++
 	f.adds++
+	f.addCategory = category
 	return nil
+}
+
+func (f *automationFakeDownloader) AutomationDownloadOptions(_ context.Context, _ bool) (downloaderclient.AutomationDownloadOptions, error) {
+	f.optionCalls++
+	return f.options, f.optionErr
 }
 func (f *automationFakeDownloader) EnsureTargetSeeding([]byte, string, string, string, downloaderclient.AddTorrentOptions) error {
 	f.calls++

@@ -31,8 +31,8 @@ func TestAutomationSourceAddMarksOwnership(t *testing.T) {
 			writes.Add(1)
 			if err := r.ParseMultipartForm(64 << 10); err != nil {
 				t.Errorf("parse source add: %v", err)
-			} else if !sameStrings(strings.Split(r.FormValue("tags"), ","), []string{AutomationSourceTagUnstarted, duplicateTestTag}) || r.FormValue("autoTMM") != "false" {
-				t.Errorf("source add lacks the ownership tag and safe path mode: %v", r.PostForm)
+			} else if !sameStrings(strings.Split(r.FormValue("tags"), ","), []string{AutomationSourceTagUnstarted, duplicateTestTag}) || r.FormValue("autoTMM") != "false" || r.FormValue("category") != "源种/转种" || r.FormValue("savepath") != "/nas/data" {
+				t.Errorf("source add lacks its category, ownership tag or manual save path: %v", r.MultipartForm.Value)
 			}
 			fmt.Fprint(w, "Ok.")
 		default:
@@ -48,7 +48,7 @@ func TestAutomationSourceAddMarksOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := duplicateTestDownloader(server.URL).WithEffectGuard(func() error { return nil })
-	if err := d.AddSourceTorrent(data, duplicateTestTask+".torrent", "/nas/data", meta.InfoHash); err != nil || writes.Load() != 1 {
+	if err := d.AddSourceTorrent(data, duplicateTestTask+".torrent", "/nas/data", meta.InfoHash, "源种/转种"); err != nil || writes.Load() != 1 {
 		t.Fatalf("source add = %v, writes = %d", err, writes.Load())
 	}
 }

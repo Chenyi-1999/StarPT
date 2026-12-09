@@ -223,3 +223,32 @@ func TestSettingsValidateSizeBoundsAndBatchOptions(t *testing.T) {
 		t.Fatalf("obsolete monthly size limit exposed by settings JSON: %s, %v", raw, err)
 	}
 }
+
+// TestSourceDownloadSettingsRoundTrip 验证旧规则、自定义目录与分类选项的兼容。
+func TestSourceDownloadSettingsRoundTrip(t *testing.T) {
+	old, err := DecodeSettings(`{"enabled":true,"downloader_id":"qb","save_path":"/custom","target_category":"target"}`)
+	if err != nil || old.SourceDownloadCategory != "" || old.SourceUseCategoryPath {
+		t.Fatalf("legacy rule acquired source overrides: %+v %v", old, err)
+	}
+	saved, err := MergeSettings(old, map[string]any{
+		"source_download_category": " MOVES ", "source_use_category_path": true,
+	})
+	if err != nil || saved.SourceDownloadCategory != "MOVES" || !saved.SourceUseCategoryPath || saved.SavePath != old.SavePath || saved.TargetCategory != old.TargetCategory {
+		t.Fatalf("could not save source options independently: %+v %v", saved, err)
+	}
+	fallback, err := MergeSettings(saved, map[string]any{
+		"source_download_category": "", "source_use_category_path": false, "save_path": "",
+	})
+	if err != nil || fallback.SavePath != "" || fallback.SourceDownloadCategory != "" || fallback.SourceUseCategoryPath {
+		t.Fatalf("could not select default qB path: %+v %v", fallback, err)
+	}
+	for _, patch := range []map[string]any{
+		{"source_use_category_path": true},
+		{"source_download_category": "invalid\x00name"},
+		{"save_path": "/nas\n/invalid"},
+	} {
+		if _, err := MergeSettings(fallback, patch); err == nil {
+			t.Fatalf("invalid source options accepted: %+v", patch)
+		}
+	}
+}

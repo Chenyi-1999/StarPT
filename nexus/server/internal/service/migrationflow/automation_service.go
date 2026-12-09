@@ -314,8 +314,9 @@ func (s *AutomationService) Run(ctx context.Context, body map[string]any) (map[s
 }
 
 type automationRunSnapshot struct {
-	Route       automationSnapshot `json:"route"`
-	SelectedIDs []string           `json:"selected_ids"`
+	SourcePathResolved bool               `json:"source_path_resolved,omitempty"`
+	Route              automationSnapshot `json:"route"`
+	SelectedIDs        []string           `json:"selected_ids"`
 }
 
 func (s *AutomationService) run(ctx context.Context, body map[string]any, scheduled bool) (map[string]any, int) {
@@ -368,8 +369,8 @@ func (s *AutomationService) run(ctx context.Context, body map[string]any, schedu
 		}
 	}
 	if execute {
-		if v.DownloaderID == "" || v.SavePath == "" {
-			return automationError(errors.New("请先选择原生下载器和完整文件保存目录"), 400)
+		if v.DownloaderID == "" {
+			return automationError(errors.New("请先选择原生下载器"), 400)
 		}
 		if _, err = s.downloader(v.DownloaderID); err != nil {
 			return automationError(err, 400)
@@ -531,7 +532,8 @@ func (s *AutomationService) RetryContext(ctx context.Context, id string) (map[st
 }
 
 type automationDownloader interface {
-	AddSourceTorrent([]byte, string, string, string) error
+	AddSourceTorrent([]byte, string, string, string, string) error
+	AutomationDownloadOptions(context.Context, bool) (downloaderclient.AutomationDownloadOptions, error)
 	EnsureTargetSeeding([]byte, string, string, string, downloaderclient.AddTorrentOptions) error
 	TorrentStatus(string) (downloaderclient.AutomationTorrentStatus, error)
 	TorrentFilesComplete(string) (bool, error)

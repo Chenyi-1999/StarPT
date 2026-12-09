@@ -1321,6 +1321,10 @@ func (t *bearerTransport) CloseIdleConnections() {
 	}
 }
 func (d Downloader) automationQB() (*qbClient, error) {
+	return d.automationQBContext(d.automationTagContext)
+}
+
+func (d Downloader) automationQBContext(ctx context.Context) (*qbClient, error) {
 	if d.Type != "qbittorrent" {
 		return nil, errors.New("自动下载需要直连qBittorrent")
 	}
@@ -1329,7 +1333,7 @@ func (d Downloader) automationQB() (*qbClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.context = d.automationTagContext
+	c.context = ctx
 	if err = c.Login(); err != nil {
 		return nil, errors.New("qB认证或连接失败")
 	}
@@ -1485,7 +1489,7 @@ func automationAdd(c *qbClient, data []byte, name, path, expectedHash string, op
 
 // AddSourceTorrent 按已验证hash添加源站私有种子，强制实际下载和校验。
 // 若哈希已存在则返回 ErrAutomationSourceExists；加种响应未知时调用者需查询哈希恢复。
-func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHash string) error {
+func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHash, category string) error {
 	if err := automationValidate(data, expectedHash); err != nil {
 		return err
 	}
@@ -1501,7 +1505,10 @@ func (d Downloader) AddSourceTorrent(data []byte, fileName, savePath, expectedHa
 		return ErrAutomationSourceExists
 	}
 	taskID, _ := strings.CutSuffix(filepath.Base(fileName), ".torrent")
-	return automationAdd(c, data, fileName, savePath, expectedHash, AddTorrentOptions{Tags: []string{AutomationSourceTagUnstarted, automationSourceOwnershipTag(taskID)}})
+	return automationAdd(c, data, fileName, savePath, expectedHash, AddTorrentOptions{
+		Category: category,
+		Tags:     []string{AutomationSourceTagUnstarted, automationSourceOwnershipTag(taskID)},
+	})
 }
 
 // ErrAutomationSourceExists 表示准备提交前发现源种已存在，未向下载器提交添加请求。
@@ -1676,19 +1683,17 @@ func (d Downloader) FreeSpace(savePath string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	body, err := c.Get("app/preferences", nil)
+	configured, err := qbDefaultSavePath(c)
 	if err != nil {
 		return 0, err
 	}
-	prefs := map[string]any{}
-	if json.Unmarshal(body, &prefs) != nil {
-		return 0, errors.New("qB默认路径未知")
+	if configured == "" {
+		return 0, errors.New("qB 未返回可用的默认保存目录")
 	}
-	configured := toString(prefs["save_path"], "")
 	if savePath != "" && strings.TrimRight(savePath, "/\\") != strings.TrimRight(configured, "/\\") {
 		return 0, errors.New("qB无法证明指定目录的剩余空间；只支持默认目录检查")
 	}
-	body, err = c.Get("sync/maindata", nil)
+	body, err := c.Get("sync/maindata", nil)
 	if err != nil {
 		return 0, err
 	}

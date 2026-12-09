@@ -122,7 +122,12 @@
                 </el-select>
               </el-form-item>
               <el-form-item label="下载器">
-                <el-select v-model="form.downloader_id" clearable placeholder="选择已配置下载器">
+                <el-select
+                  v-model="form.downloader_id"
+                  clearable
+                  placeholder="选择已配置下载器"
+                  @change="clearDownloadCategory"
+                >
                   <el-option
                     v-for="d in downloaders"
                     :key="d.id"
@@ -131,8 +136,64 @@
                   />
                 </el-select>
               </el-form-item>
-              <el-form-item label="源种保存目录">
-                <el-input v-model="form.save_path" placeholder="下载器可访问的路径" />
+              <el-form-item label="源种下载分类">
+                <el-select
+                  v-model="form.source_download_category"
+                  clearable
+                  filterable
+                  :disabled="!form.downloader_id"
+                  :loading="downloadOptionsLoading"
+                  :placeholder="form.downloader_id ? '不分类' : '请先选择下载器'"
+                  @change="onDownloadCategoryChange"
+                >
+                  <el-option
+                    v-for="category in downloadCategoryOptions"
+                    :key="category.name"
+                    :label="category.name"
+                    :value="category.name"
+                  />
+                  <template #empty>
+                    <p class="el-select-dropdown__empty">{{ downloadCategoriesEmptyText }}</p>
+                  </template>
+                </el-select>
+                <div v-if="downloadOptionsError" class="hint download-options-feedback" role="status">
+                  <span>{{ downloadOptionsError }}</span>
+                  <el-button link type="primary" @click="loadDownloadOptions">重试</el-button>
+                </div>
+              </el-form-item>
+              <el-form-item label="源种保存目录" class="full-width">
+                <el-input
+                  v-if="form.source_use_category_path"
+                  :model-value="selectedCategoryPath"
+                  :placeholder="downloadOptionsLoading ? '正在查询分类目录' : '分类目录不可用'"
+                  readonly
+                />
+                <el-input
+                  v-else
+                  v-model="form.save_path"
+                  clearable
+                  placeholder="留空使用 qB 默认目录"
+                />
+                <el-checkbox
+                  v-model="form.source_use_category_path"
+                  :disabled="!selectedCategoryPath && !form.source_use_category_path"
+                >
+                  使用所选分类的保存目录
+                </el-checkbox>
+                <span v-if="!form.source_use_category_path" class="hint download-directory-hint">
+                  {{
+                    defaultSavePath
+                      ? `qB 默认目录：${defaultSavePath}`
+                      : '留空时使用 qB 默认目录。'
+                  }}
+                </span>
+                <span
+                  v-else-if="!selectedCategoryPath && !downloadOptionsLoading"
+                  class="hint"
+                  role="status"
+                >
+                  当前无法读取分类目录，可取消勾选并填写目录。
+                </span>
               </el-form-item>
               <el-form-item label="磁盘预留空间（GiB）" class="full-width">
                 <el-input-number v-model="reserveSpace" :min="0" :precision="1" />
@@ -651,6 +712,8 @@ type WorkflowSection = 'rules' | 'candidates' | 'records'
 const activeSection = ref<WorkflowSection>('rules')
 
 type Site = { id: string; name: string; baseURL: string }
+type DownloadCategory = { name: string; save_path: string }
+type DownloadOptions = { categories: DownloadCategory[]; default_save_path: string }
 type Candidate = {
   id: string
   title: string
@@ -861,12 +924,75 @@ const form = reactive({
   target_sites: [] as string[],
   downloader_id: '',
   save_path: '',
+  source_download_category: '',
+  source_use_category_path: false,
   target_tags: '',
   target_category: '',
   target_save_path: '',
 })
 const minLeechers = ref(0),
   reserveSpace = ref(0)
+const downloadCategories = ref<DownloadCategory[]>([])
+const defaultSavePath = ref('')
+const downloadOptionsLoading = ref(false)
+const downloadOptionsError = ref('')
+let downloadOptionsRequest: AbortController | undefined
+const selectedCategoryPath = computed(
+  () =>
+    downloadCategories.value.find((category) => category.name === form.source_download_category)
+      ?.save_path ?? '',
+)
+const downloadCategoryOptions = computed(() => {
+  const saved = form.source_download_category
+  if (!saved || downloadCategories.value.some((category) => category.name === saved)) {
+    return downloadCategories.value
+  }
+  return [{ name: saved, save_path: '' }, ...downloadCategories.value]
+})
+const downloadCategoriesEmptyText = computed(() => {
+  if (downloadOptionsLoading.value) return '正在读取 qB 分类'
+  if (downloadOptionsError.value) return '无法读取 qB 分类'
+  return downloadCategories.value.length ? '没有匹配的分类' : 'qB 尚未配置分类'
+})
+const clearDownloadCategory = () => {
+  form.source_download_category = ''
+  form.source_use_category_path = false
+}
+const onDownloadCategoryChange = (category: string) => {
+  if (!category) clearDownloadCategory()
+}
+const loadDownloadOptions = async () => {
+  downloadOptionsRequest?.abort()
+  downloadOptionsRequest = undefined
+  downloadOptionsError.value = ''
+  downloadOptionsLoading.value = false
+  downloadCategories.value = []
+  defaultSavePath.value = ''
+  if (!form.downloader_id || !rulesExpanded.value || activeSection.value !== 'rules') return
+
+  const controller = new AbortController()
+  downloadOptionsRequest = controller
+  downloadOptionsLoading.value = true
+  try {
+    const { data } = await axios.get<DownloadOptions>('/api/automation/download-options', {
+      params: { downloader_id: form.downloader_id },
+      signal: controller.signal,
+    })
+    if (downloadOptionsRequest !== controller) return
+    downloadCategories.value = data.categories ?? []
+    defaultSavePath.value = data.default_save_path ?? ''
+  } catch {
+    if (downloadOptionsRequest === controller && !controller.signal.aborted) {
+      downloadOptionsError.value = '读取 qB 下载选项失败。'
+    }
+  } finally {
+    if (downloadOptionsRequest === controller) {
+      downloadOptionsLoading.value = false
+      downloadOptionsRequest = undefined
+    }
+  }
+}
+watch([() => form.downloader_id, rulesExpanded, activeSection], () => void loadDownloadOptions())
 const isZmptSource = computed(() => {
   const source = sites.value.find((site) => site.id === form.source_site)
   if (!source?.baseURL) return form.source_site === 'zmpt'
@@ -1189,6 +1315,8 @@ const load = async () => {
       axios.get('/api/settings'),
     ])
     Object.assign(form, s.data.settings || {})
+    form.source_download_category = s.data.settings?.source_download_category ?? ''
+    form.source_use_category_path = s.data.settings?.source_use_category_path ?? false
     form.batch_interval_seconds = s.data.settings?.batch_interval_seconds ?? 0
     savedBatchInterval.value = form.batch_interval_seconds
     savedMonthlyLimit.value = s.data.settings?.monthly_limit ?? null
@@ -1341,8 +1469,16 @@ const save = async () => {
     return ElMessage.warning('请选择不同的源站和目标站')
   if (form.target_sites.includes(form.source_site))
     return ElMessage.warning('目标站不能包含所选源站')
-  if (form.enabled && (!form.downloader_id || !form.save_path.trim()))
-    return ElMessage.warning('启用模块前请选择下载器并填写保存目录')
+  if (form.enabled && !form.downloader_id)
+    return ElMessage.warning('启用模块前请选择下载器')
+  if (form.source_use_category_path && !form.source_download_category)
+    return ElMessage.warning('请先选择源种下载分类')
+  if (
+    form.source_use_category_path &&
+    !selectedCategoryPath.value &&
+    downloadCategories.value.some((category) => category.name === form.source_download_category)
+  )
+    return ElMessage.warning('所选分类没有可用的保存目录，请取消使用分类目录或选择其他分类')
   if (form.min_size_gib <= 0 || form.max_size_gib <= 0)
     return ElMessage.warning('单种体积范围必须大于零')
   if (form.min_size_gib > form.max_size_gib) return ElMessage.warning('最小体积不能大于最大体积')
@@ -1540,6 +1676,7 @@ onMounted(() => {
   }, 1000)
 })
 onUnmounted(() => {
+  downloadOptionsRequest?.abort()
   if (reviewTimer) clearInterval(reviewTimer)
   if (runTimer) clearInterval(runTimer)
   if (countdownTimer) clearInterval(countdownTimer)
@@ -1853,6 +1990,17 @@ onUnmounted(() => {
 .hint {
   flex-basis: 100%;
   margin: 4px 0 0;
+}
+
+.download-options-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.download-directory-hint {
+  overflow-wrap: anywhere;
 }
 
 .group-hint {

@@ -22,6 +22,7 @@ func NewAutomationHandler(service *migrationflow.AutomationService) *AutomationH
 // RegisterRoutes 注册模块管理、网页预览和显式任务操作。
 func (h *AutomationHandler) RegisterRoutes(g *gin.RouterGroup) {
 	g.GET("/settings", h.GetSettings)
+	g.GET("/download-options", h.DownloadOptions)
 	g.PUT("/settings", h.UpdateSettings)
 	g.GET("/preview", h.LatestPreview)
 	g.POST("/preview", h.Preview)
@@ -52,6 +53,13 @@ func automationBody(c *gin.Context) (map[string]any, bool) {
 
 // GetSettings 读取公开设置和真实月度用量。
 func (h *AutomationHandler) GetSettings(c *gin.Context) { c.JSON(200, h.service.GetSettings()) }
+
+// DownloadOptions 读取所选 qB 下载器的分类和保存路径，不修改下载器设置。
+func (h *AutomationHandler) DownloadOptions(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	result, status := h.service.DownloadOptions(c.Request.Context(), c.Query("downloader_id"))
+	c.JSON(status, result)
+}
 
 // UpdateSettings 保存白名单配置，保持执行与发布独立开关。
 func (h *AutomationHandler) UpdateSettings(c *gin.Context) {
