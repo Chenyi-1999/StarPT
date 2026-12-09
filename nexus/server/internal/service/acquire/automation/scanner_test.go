@@ -363,7 +363,7 @@ func zmptTestDetailWithTorrent(id, title string, torrent []byte) string {
 	if err != nil {
 		panic(err)
 	}
-	return `<h1 id="top">` + title + `</h1><span id="hashID">` + meta.InfoHash + `</span><div id="resultContainer"></div><div id="kdescr">影片介绍</div><table><tr><td>基本信息 做种者: 8 下载者: 2</td></tr><tr><th>类型</th><td>category.movie</td></tr></table><a href="/download.php?id=` + id + `">download</a>`
+	return `<h1 id="top">` + title + `</h1><span id="hashID">` + meta.InfoHash + `</span><div id="resultContainer"></div><div id="kdescr">影片介绍</div><table><tr><td>基本信息</td><td>类型: category.movie 视频类: WEB-DL 做种者: 8 下载者: 2</td></tr></table><a href="/download.php?id=` + id + `">download</a>`
 }
 
 func zmptTestTorrent(size int64) string {

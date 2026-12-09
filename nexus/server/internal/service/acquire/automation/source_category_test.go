@@ -20,7 +20,7 @@ func TestDeclaredSourceCategory(t *testing.T) {
 	t.Setenv("PTNEXUS_BASE_DIR", serverRoot)
 	t.Setenv("PTNEXUS_GLOBAL_MAPPINGS", filepath.Join(serverRoot, "configs", "global_mappings.yaml"))
 	t.Setenv("PTNEXUS_DATA_DIR", t.TempDir())
-	source := testProfile("https://zmpt.cc")
+	source := testProfile("https://source.example.com")
 	source.ID = "zmpt"
 	movie := `<table><tr><td class="rowhead">类型：</td><td class="rowfollow">电影 / Movies</td></tr></table>`
 	tests := []struct {
@@ -54,6 +54,49 @@ func TestDeclaredSourceCategory(t *testing.T) {
 			if got := declaredSourceCategory(doc, source); got != tt.want {
 				t.Fatalf("category = %q, want %q", got, tt.want)
 			}
+		})
+	}
+}
+
+// TestZmpt9853BasicInfoCategory 复现织梦 #9853 的基本信息和其它版本表头，验证分类只取详情声明。
+func TestZmpt9853BasicInfoCategory(t *testing.T) {
+	serverRoot, err := filepath.Abs("../../../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PTNEXUS_BASE_DIR", serverRoot)
+	t.Setenv("PTNEXUS_GLOBAL_MAPPINGS", filepath.Join(serverRoot, "configs", "global_mappings.yaml"))
+	t.Setenv("PTNEXUS_DATA_DIR", t.TempDir())
+	source := testProfile("https://zmpt.cc")
+	source.ID = "zmpt"
+	source.Selectors.Description = "#kdescr, #description, .description"
+
+	const basicInfo = `<tr><td class="rowhead nowrap">基本信息</td><td class="rowfollow">大小：6.05 GB 类型: 电影 / Movies 视频类: WEB-DL 分辨率: 4K/2160p 制作组: ZmWeb</td></tr>`
+	const otherVersions = `<tr><td class="rowhead">其它版本</td><td class="rowfollow"><div id="kothercopy"><table><tr><td class="colhead">类型</td><td class="colhead">标题</td><td class="colhead">质量</td></tr></table></div></td></tr>`
+	const standaloneType = `<tr><td>类型</td><td>电影 / Movies</td></tr>`
+	const otherVersionBasics = `<tr><td>其它版本</td><td><div id="kothercopy"><table>` + basicInfo + `</table></div></td></tr>`
+
+	tests := []struct {
+		name, rows, want string
+	}{
+		{"9853_详情和其它版本", basicInfo + otherVersions, "category.movie"},
+		{"忽略基本信息之外的类型行", standaloneType + otherVersions, ""},
+		{"忽略其它版本区域内的基本信息", otherVersionBasics, ""},
+		{"详情分类优先于无关类型行", strings.Replace(basicInfo, "电影 / Movies", "有声书 / Audiobook", 1) + standaloneType, "category.audiobook"},
+		{"基本信息存在冲突类型", strings.Replace(basicInfo, "视频类:", "类型: 音乐 / Music 视频类:", 1) + otherVersions, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			page := `<h1 id="top">All These Years 2023 WEB-DL 2160p DV HEVC AAC-ZmWeb</h1><table>` + tt.rows + `</table>`
+			doc, err := html.Parse(strings.NewReader(page))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := declaredSourceCategory(doc, source)
+			if got != tt.want {
+				t.Fatalf("category = %q, want %q", got, tt.want)
+			}
+			t.Logf("Read-only source category = %q", got)
 		})
 	}
 }

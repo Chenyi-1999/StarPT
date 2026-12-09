@@ -279,9 +279,13 @@ func (s *Scanner) inspect(ctx context.Context, source, target Profile, sourceCoo
 	return c, nil
 }
 
-// declaredSourceCategory 读取种子详情的分类表格并排除可由发布者编辑的简介等区域。
+// declaredSourceCategory 读取种子详情分类。织梦只取基本信息，排除其它版本区域。
 func declaredSourceCategory(doc *html.Node, source Profile) string {
 	ignored := `form, nav, header, #kdescr, #description, #descr, .torrent-description, .description, textarea, template, [hidden], [aria-hidden="true"]`
+	basicInfoOnly := IsZmPTSource(source)
+	if basicInfoOnly {
+		ignored += ", #kothercopy"
+	}
 	if source.Selectors.Description != "" {
 		ignored += ", " + source.Selectors.Description
 	}
@@ -289,7 +293,7 @@ func declaredSourceCategory(doc *html.Node, source Profile) string {
 	for _, node := range Select(doc, ignored) {
 		excluded[node] = true
 	}
-	return acquireextract.DeclaredSourceCategory(doc, source.ID, excluded)
+	return acquireextract.DeclaredSourceCategory(doc, source.ID, excluded, basicInfoOnly)
 }
 
 // TorrentAt 下载指定目标详情页对应的种子，用于核对，绝不上传或编辑。

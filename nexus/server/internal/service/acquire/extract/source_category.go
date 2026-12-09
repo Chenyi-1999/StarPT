@@ -11,8 +11,8 @@ import (
 var exactSourceCategoryKey = regexp.MustCompile(`^category\.[a-z][a-z0-9_]*$`)
 
 // DeclaredSourceCategory 只读取详情表格声明的分类。缺失、未映射或互相冲突时返回空字符串。
-// 调用方提供不能信任的页面区域，避免把简介、标题或侧栏当成种子分类。
-func DeclaredSourceCategory(doc *html.Node, siteCode string, excluded map[*html.Node]bool) string {
+// 调用方提供不能信任的页面区域。仅使用基本信息时，独立类型行也不作为分类证据。
+func DeclaredSourceCategory(doc *html.Node, siteCode string, excluded map[*html.Node]bool, basicInfoOnly bool) string {
 	categoryLabels := map[string]bool{"类别": true, "類別": true, "分类": true, "分類": true}
 	for _, label := range resolveBasicInfoLabels(siteCode, "type") {
 		categoryLabels[normalizeDetailFieldLabel(label)] = true
@@ -52,7 +52,7 @@ func DeclaredSourceCategory(doc *html.Node, siteCode string, excluded map[*html.
 				value := nextSiblingElement(cell, "")
 				if value != nil && !excluded[value] && (value.Data == "td" || value.Data == "th") {
 					switch {
-					case categoryLabels[label]:
+					case !basicInfoOnly && categoryLabels[label]:
 						observe(extractVisibleTextIgnoring(value, ignoreCellContent))
 						return
 					case sections[label]:
