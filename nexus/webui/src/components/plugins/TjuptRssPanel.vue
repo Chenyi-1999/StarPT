@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { Search, Setting, Timer, Tickets } from '@element-plus/icons-vue'
 import TjuptHrDurationHint from './TjuptHrDurationHint.vue'
 
 type Downloader = { id: string; name: string }
@@ -79,6 +80,8 @@ const runError = ref('')
 const previewError = ref('')
 const statusError = ref('')
 const savedNotice = ref('')
+type WorkflowSection = 'rules' | 'run' | 'candidates' | 'status'
+const activeSection = ref<WorkflowSection>('rules')
 let pollTimer: number | undefined
 let polling = false
 
@@ -119,6 +122,37 @@ const runLabel = computed(() => {
   if (feed.value?.enabled) return '循环运行中'
   return '已停止'
 })
+const downloaderName = computed(() =>
+  downloaders.value.find(({ id }) => id === feed.value?.settings.downloader_id)?.name || '未选择可用下载器',
+)
+const workflowTabs = computed(() => [
+  { id: 'rules' as const, icon: Setting, label: '运行配置', summary: hasUnsaved.value ? '有未保存修改' : 'RSS 与保种规则' },
+  { id: 'run' as const, icon: Tickets, label: '运行状态', summary: '启停与试运行' },
+  { id: 'candidates' as const, icon: Search, label: '候选预览', summary: candidates.value ? `${candidates.value.length} 个候选` : '查看符合条件的种子' },
+  { id: 'status' as const, icon: Timer, label: 'H&R 状态', summary: torrents.value ? `${torrents.value.length} 个任务` : '查询下载器任务' },
+])
+
+function selectSection(section: WorkflowSection) {
+  activeSection.value = section
+}
+
+function onSectionKeydown(event: KeyboardEvent, section: WorkflowSection) {
+  const tabs = workflowTabs.value
+  const index = tabs.findIndex((tab) => tab.id === section)
+  let nextIndex: number
+  switch (event.key) {
+    case 'ArrowRight': nextIndex = (index + 1) % tabs.length; break
+    case 'ArrowLeft': nextIndex = (index - 1 + tabs.length) % tabs.length; break
+    case 'Home': nextIndex = 0; break
+    case 'End': nextIndex = tabs.length - 1; break
+    default: return
+  }
+  const next = tabs[nextIndex]
+  if (!next) return
+  event.preventDefault()
+  selectSection(next.id)
+  document.getElementById(`tjupt-${next.id}-tab`)?.focus({ preventScroll: true })
+}
 
 async function request<T>(path: string, method = 'GET', payload?: object): Promise<T> {
   const packageAction = path.match(/^\/feed\/(preview|status|trial|start|stop)$/)
@@ -386,6 +420,43 @@ onUnmounted(() => window.clearInterval(pollTimer))
     </div>
 
     <template v-else-if="feed && draft">
+      <div class="feed-overview">
+        <div>
+          <h3>运行概览</h3>
+          <strong class="feed-downloader">{{ downloaderName }}</strong>
+          <span class="status-pill" :class="feed.enabled ? 'status-safe' : 'status-muted'">{{ runLabel }}</span>
+        </div>
+        <dl class="feed-metrics">
+          <div>
+            <dt>RSS 获取间隔</dt>
+            <dd>{{ feed.settings.interval_minutes }} 分钟</dd>
+          </div>
+          <div>
+            <dt>上次运行</dt>
+            <dd>{{ feed.last_run_at ? formatTime(feed.last_run_at) : '尚未运行' }}</dd>
+          </div>
+        </dl>
+      </div>
+      <div class="workflow-tabs" role="tablist" aria-label="北洋园操作区">
+        <button
+          v-for="tab in workflowTabs"
+          :id="`tjupt-${tab.id}-tab`"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          :aria-label="tab.label"
+          :aria-selected="activeSection === tab.id"
+          :aria-controls="`tjupt-${tab.id}-panel`"
+          :tabindex="activeSection === tab.id ? 0 : -1"
+          @click="selectSection(tab.id)"
+          @keydown="onSectionKeydown($event, tab.id)"
+        >
+          <component :is="tab.icon" aria-hidden="true" />
+          <span><strong>{{ tab.label }}</strong><small>{{ tab.summary }}</small></span>
+        </button>
+      </div>
+
+      <div v-show="activeSection === 'rules'" id="tjupt-rules-panel" role="tabpanel" aria-labelledby="tjupt-rules-tab" class="workflow-content">
       <form class="panel-card" aria-labelledby="tjupt-feed-heading" @submit.prevent="save">
         <div class="section-heading">
           <h3 id="tjupt-feed-heading">下载配置</h3>
@@ -521,8 +592,9 @@ onUnmounted(() => window.clearInterval(pollTimer))
         </div>
         <p v-if="uploadLimitError" class="panel-message panel-error" role="alert">{{ uploadLimitError }}</p>
       </section>
+      </div>
 
-      <section class="panel-card" aria-labelledby="tjupt-run-heading">
+      <section v-show="activeSection === 'run'" id="tjupt-run-panel" role="tabpanel" aria-labelledby="tjupt-run-tab" class="panel-card workflow-content">
         <div class="section-heading">
           <h3 id="tjupt-run-heading">运行 RSS 下载</h3>
           <span class="status-pill" :class="feed.enabled ? 'status-safe' : 'status-muted'" role="status">{{ runLabel }}</span>
@@ -555,7 +627,7 @@ onUnmounted(() => window.clearInterval(pollTimer))
         </div>
       </section>
 
-      <section class="panel-card" aria-labelledby="tjupt-preview-heading">
+      <section v-show="activeSection === 'candidates'" id="tjupt-candidates-panel" role="tabpanel" aria-labelledby="tjupt-candidates-tab" class="panel-card workflow-content">
         <div class="section-heading">
           <h3 id="tjupt-preview-heading">RSS 选种预览</h3>
           <button class="action-button action-secondary" type="button" :aria-disabled="!!busy || !feed.rss_configured" @click="preview">
@@ -580,11 +652,11 @@ onUnmounted(() => window.clearInterval(pollTimer))
         <p v-else-if="candidates" class="empty-state">订阅未返回可识别的候选。</p>
       </section>
 
-      <details class="panel-card hr-status">
-        <summary>
-          做种任务的 H&amp;R
+      <section v-show="activeSection === 'status'" id="tjupt-status-panel" role="tabpanel" aria-labelledby="tjupt-status-tab" class="panel-card workflow-content hr-status">
+        <div class="section-heading">
+          <h3 id="tjupt-hr-heading">做种任务的 H&amp;R</h3>
           <span v-if="torrents" class="hr-status-count">{{ torrents.length }} 项</span>
-        </summary>
+        </div>
         <div class="hr-status-body">
           <p class="help-text">{{ readyForStatus ? '读取所选下载器中的北洋园任务，按站点记录计算实际剩余做种时间。' : '保存下载器及北洋园 API Token 后即可查询。' }}</p>
           <div class="action-row">
@@ -608,7 +680,7 @@ onUnmounted(() => window.clearInterval(pollTimer))
           </div>
           <p v-else-if="torrents" class="empty-state">没有找到带「北洋园」或旧版北洋园标签的任务。</p>
         </div>
-      </details>
+      </section>
     </template>
   </section>
 </template>
@@ -619,6 +691,104 @@ onUnmounted(() => window.clearInterval(pollTimer))
   gap: 14px;
   min-width: 0;
   margin-top: 20px;
+}
+.feed-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 20px;
+  border: 1px solid var(--star-border, #293553);
+  border-radius: 14px;
+  background: var(--star-surface, #111a31);
+}
+.feed-overview h3 {
+  margin: 0 0 5px;
+  font-size: .875rem;
+}
+.feed-downloader {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.feed-metrics {
+  display: grid;
+  grid-template-columns: auto minmax(0, auto);
+  gap: 12px;
+  margin: 0;
+}
+.feed-metrics > div {
+  padding: 3px 0 3px 12px;
+  border-inline-start: 1px solid var(--star-border, #293553);
+}
+.feed-metrics dt {
+  color: var(--star-muted, #a8b3cf);
+  font-size: .75rem;
+}
+.feed-metrics dd {
+  margin: 4px 0 0;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.workflow-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.workflow-tabs button {
+  display: flex;
+  min-width: 0;
+  min-height: 52px;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 12px;
+  border: 1px solid var(--star-border, #293553);
+  border-radius: 10px;
+  background: var(--star-surface, #111a31);
+  color: var(--star-ink, #f4f3fb);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.workflow-tabs button:hover {
+  border-color: var(--star-border-strong, #435174);
+  background: var(--star-surface-muted, #17203a);
+}
+.workflow-tabs button[aria-selected='true'] {
+  border-color: var(--star-accent, #b8a4ff);
+  background: var(--star-accent-soft, #251e42);
+}
+.workflow-tabs button:focus-visible {
+  outline: 2px solid var(--star-accent, #b8a4ff);
+  outline-offset: 2px;
+}
+.workflow-tabs button svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  color: var(--star-accent, #b8a4ff);
+}
+.workflow-tabs button span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.workflow-tabs strong {
+  font-size: .875rem;
+  line-height: 1.35;
+}
+.workflow-tabs small {
+  overflow: hidden;
+  color: var(--star-muted, #a8b3cf);
+  font-size: .75rem;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workflow-content {
+  min-width: 0;
+  scroll-margin: 96px;
 }
 .panel-card {
   min-width: 0;
@@ -882,6 +1052,27 @@ td a {
   outline-offset: 2px;
 }
 @media (max-width: 700px) {
+  .feed-overview {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 13px;
+  }
+  .feed-metrics {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding-top: 8px;
+    border-top: 1px solid var(--star-border, #293553);
+  }
+  .feed-metrics > div:first-child {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+  .workflow-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflow-tabs button {
+    min-height: 48px;
+    padding: 8px 10px;
+  }
   .panel-card, .hr-status summary, .hr-status-body {
     padding: 12px;
   }

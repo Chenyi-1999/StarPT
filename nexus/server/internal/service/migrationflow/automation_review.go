@@ -17,7 +17,7 @@ func (s *AutomationService) presentAutomationTaskViews(ctx context.Context, rows
 	views := make([]automationTaskView, 0, len(rows))
 	profileCache := map[string]*siteprofile.Profile{}
 	for _, task := range rows {
-		view := automationTaskView{AutomationTask: task}
+		view := automationTaskView{AutomationTask: task, CanDelete: canDeleteAutomationTask(task, s.now())}
 		var snapshot automationSnapshot
 		if json.Unmarshal([]byte(task.Snapshot), &snapshot) != nil {
 			snapshot = automationSnapshot{}
@@ -37,6 +37,8 @@ func (s *AutomationService) presentAutomationTaskViews(ctx context.Context, rows
 
 // presentAutomationReviewTask 用已保存的证据生成核对入口，仅访问本地数据库。
 func (s *AutomationService) presentAutomationReviewTask(ctx context.Context, row *repository.AutomationReviewTask) {
+	row.CanDelete = repository.CanRequestAutomationDeletion(row.State, row.PublishAttempted, row.DuplicateCleanupAttempted) &&
+		row.PublishConfirmedAt == 0 && row.TargetHash == "" && row.ResultURL == ""
 	hash := strings.ToLower(strings.TrimSpace(row.SourceHash))
 	row.ReviewKind = "result_unknown"
 	switch {

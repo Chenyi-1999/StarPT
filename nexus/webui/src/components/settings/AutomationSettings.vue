@@ -533,7 +533,7 @@
                         v-if="!hasReviewTask(row) && canRetry(row)"
                         :disabled="!pluginEnabled"
                         link
-                        @click="act(row, 'retry')"
+                        @click="retryTask(row)"
                       >
                         {{ row.state === 'waiting_target' ? '重新核对' : '重试' }}
                       </el-button>
@@ -551,11 +551,12 @@
                         >目标详情</el-link
                       >
                       <el-button
-                        v-if="!hasReviewTask(row) && canCancel(row)"
+                        v-if="!hasReviewTask(row) && row.can_delete"
+                        :loading="deletingTaskID === row.id"
                         link
                         type="danger"
-                        @click="act(row, 'cancel')"
-                        >取消</el-button
+                        @click="deleteTask(row)"
+                        >{{ deleteLabel(row) }}</el-button
                       >
                     </div>
                   </template>
@@ -667,7 +668,7 @@
                       <el-button
                         v-if="task.state === 'waiting_target' || task.state === 'media_review'"
                         :disabled="!pluginEnabled"
-                        @click="act(task, 'retry')"
+                        @click="retryTask(task)"
                       >
                         {{ task.state === 'media_review' ? '重试' : '重新核对' }}
                       </el-button>
@@ -675,13 +676,14 @@
                         提交核对链接
                       </el-button>
                       <el-button
-                        v-if="canCancel(task)"
-                        class="review-cancel"
+                        v-if="task.can_delete"
+                        :loading="deletingTaskID === task.id"
+                        class="review-delete"
                         type="danger"
                         link
-                        @click="act(task, 'cancel')"
+                        @click="deleteTask(task)"
                       >
-                        取消任务
+                        {{ deleteLabel(task) }}
                       </el-button>
                     </div>
                   </li>
@@ -756,6 +758,7 @@ type AutomationTask = {
   review_kind?: ReviewKind
   info_hash?: string
   publish_attempted?: boolean
+  can_delete?: boolean
   result_url?: string
 }
 type StatusBadge = {
@@ -824,6 +827,8 @@ const taskBadges: Record<string, StatusBadge> = {
   already_exists: { label: '已存在', type: 'info' },
   needs_review: { label: '结果待核对', type: 'warning' },
   cancelled: { label: '已取消', type: 'info' },
+  deleting: { label: '删除待确认', type: 'warning' },
+  deleted: { label: '已删除', type: 'info' },
   skipped_media: { label: '已跳过', type: 'info' },
   failed: { label: '失败', type: 'danger' },
 }
@@ -841,21 +846,8 @@ const runStatus = (run: AutomationRun): StatusBadge =>
   run.next_batch_at && run.status === 'batch_active'
     ? { label: '批次间隔', type: 'warning' }
     : (runBadges[run.status] ?? { label: run.status || '未知', type: 'info' })
-const cancellableStates = new Set([
-  'reserved',
-  'downloading',
-  'waiting_batch',
-  'preparing',
-  'waiting_media',
-  'media_review',
-  'waiting_target',
-  'ready',
-  'queued_publish',
-  'needs_review',
-  'failed',
-])
-const canCancel = (task: AutomationTask) =>
-  !task.publish_attempted && cancellableStates.has(task.state)
+const deletingTaskID = ref('')
+const deleteLabel = (task: AutomationTask) => (task.state === 'deleting' ? '核对删除' : '删除')
 const canRetry = (task: AutomationTask) =>
   !task.publish_attempted && (task.state === 'waiting_target' || task.state === 'failed')
 const canReconcile = (task: AutomationTask) =>
@@ -1596,17 +1588,11 @@ const enqueueSelected = () => {
     },
   )
 }
-const act = async (task: AutomationTask, action: 'cancel' | 'retry') => {
-  if (action === 'retry' && !props.pluginEnabled) return
+const retryTask = async (task: AutomationTask) => {
+  if (!props.pluginEnabled || deletingTaskID.value === task.id) return
   try {
-    await axios.post(`/api/automation/tasks/${String(task.id ?? '')}/${action}`)
-    ElMessage.success(
-      action === 'cancel'
-        ? '已取消'
-        : task.state === 'waiting_target'
-          ? '已请求核对'
-          : '已请求重试',
-    )
+    await axios.post(`/api/automation/tasks/${encodeURIComponent(task.id)}/retry`)
+    ElMessage.success(task.state === 'waiting_target' ? '已请求核对' : '已请求重试')
     await refreshRecords()
   } catch (e) {
     ElMessage.error(
@@ -1614,6 +1600,40 @@ const act = async (task: AutomationTask, action: 'cancel' | 'retry') => {
         ? e.response?.data?.message || e.response?.data?.error || e.message
         : '操作失败',
     )
+  }
+}
+const deleteTask = async (task: AutomationTask) => {
+  if (!task.can_delete || deletingTaskID.value) return
+  deletingTaskID.value = task.id
+  try {
+    if (task.state !== 'deleting') {
+      try {
+        await ElMessageBox.confirm(
+          '将删除下载器中的源种和数据，自动转种记录会标记为已删除，后续扫描会跳过该种。',
+          '删除源种和数据？',
+          {
+            confirmButtonText: '删除种子和数据',
+            cancelButtonText: '返回',
+            confirmButtonClass: 'el-button--danger',
+            type: 'warning',
+          },
+        )
+      } catch {
+        return
+      }
+    }
+    await axios.delete(`/api/automation/tasks/${encodeURIComponent(task.id)}`)
+    ElMessage.success('已删除')
+    await refreshRecords()
+  } catch (e) {
+    ElMessage.error(
+      axios.isAxiosError(e)
+        ? e.response?.data?.message || e.response?.data?.error || '删除未确认'
+        : '删除未确认',
+    )
+    await refreshRecords()
+  } finally {
+    deletingTaskID.value = ''
   }
 }
 const reconcile = async (task: AutomationTask) => {
@@ -2248,7 +2268,7 @@ onUnmounted(() => {
   outline-offset: 2px;
 }
 
-.review-cancel {
+.review-delete {
   margin-inline-start: 4px;
 }
 

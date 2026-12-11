@@ -139,6 +139,9 @@ func readLegacyAutomationPublishRuns(repo *repository.AutomationRepository, grou
 
 // pendingAutomationPublishView 优先使用任务最新状态，再补足扫描时已确认重复与尚未生成行的站点。
 func pendingAutomationPublishView(group *automationPublishOverviewGroup, run automationLegacyPublishRun) (automationPendingPublishTask, bool) {
+	if group.owner.State == repository.AutomationStateDeleted || group.owner.State == repository.AutomationStateDeleting {
+		return automationPendingPublishTask{}, false
+	}
 	task := automationPendingPublishTask{ID: group.owner.ID, Title: group.owner.Title}
 	if group.owner.SourceTaskID != "" {
 		task.ID = group.owner.SourceTaskID

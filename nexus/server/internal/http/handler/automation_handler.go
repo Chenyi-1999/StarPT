@@ -29,6 +29,7 @@ func (h *AutomationHandler) RegisterRoutes(g *gin.RouterGroup) {
 	g.POST("/runs", h.Run)
 	g.GET("/runs", h.ListRuns)
 	g.GET("/tasks", h.ListTasks)
+	g.DELETE("/tasks/:id", h.Delete)
 	g.POST("/tasks/:id/cancel", h.Cancel)
 	g.POST("/tasks/:id/retry", h.Retry)
 	g.POST("/tasks/:id/reconcile", h.Reconcile)
@@ -144,7 +145,13 @@ func (h *AutomationHandler) ListTasks(c *gin.Context) {
 	c.JSON(status, result)
 }
 
-// Cancel 停止任务，不暂停或删除下载器已有种子。
+// Delete 删除受自动转种管理的源种及数据，保留任务历史。
+func (h *AutomationHandler) Delete(c *gin.Context) {
+	result, status := h.service.DeleteTaskContext(c.Request.Context(), c.Param("id"))
+	c.JSON(status, result)
+}
+
+// Cancel 为旧接口保留仅停止任务的行为，不修改下载器。
 func (h *AutomationHandler) Cancel(c *gin.Context) {
 	result, status := h.service.CancelContext(c.Request.Context(), c.Param("id"))
 	c.JSON(status, result)

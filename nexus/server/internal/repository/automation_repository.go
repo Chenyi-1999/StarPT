@@ -31,6 +31,10 @@ const (
 	AutomationStateWaitingBatch = "waiting_batch"
 	// AutomationStateDuplicateCleanup 已确认重复，等待处理本任务添加的源种子。
 	AutomationStateDuplicateCleanup = "duplicate_cleanup"
+	// AutomationStateDeleting 将已登记手动删除请求和原任务一起冻结，等待 qB 回读。
+	AutomationStateDeleting = "deleting"
+	// AutomationStateDeleted 保留已删除的源任务标识，跨月及跨目标站拒绝自动重新下载。
+	AutomationStateDeleted = "deleted"
 )
 
 // AutomationSettingsRecord 保存模块设置；凭据仍由原生站点和下载器配置管理。
@@ -98,6 +102,8 @@ type AutomationTask struct {
 	DownloadAttempted         bool     `json:"download_attempted"`
 	DownloadProgress          *float64 `json:"download_progress,omitempty"`
 	SourceQBAddedOn           int64    `json:"-" gorm:"column:source_qb_added_on"`
+	SourceDeleteDownloader    string   `json:"-" gorm:"size:64"`
+	SourceDeleteAccepted      bool     `json:"-"`
 	SourceTagsCleaned         bool     `json:"-"`
 	SourceTagsRetryAt         int64    `json:"-"`
 	SourceTagStatus           string   `json:"-" gorm:"size:24"`
@@ -191,6 +197,7 @@ func (r *AutomationRepository) FinishRun(id, status, message string, selected in
 var automationDownloadStates = []string{
 	"downloading", "preparing", AutomationStateWaitingMedia, "ready", "queued_publish", "publishing",
 	"published", "seeding", "succeeded", "reconciling", "needs_review", AutomationStateMediaReview, AutomationStateWaitingBatch, AutomationStateDuplicateCleanup,
+	AutomationStateDeleting, AutomationStateDeleted,
 }
 
 var automationRunnableStates = []string{
@@ -213,7 +220,8 @@ func (r *AutomationRepository) HasDownloadHistory(source, sourceID, hash, except
 	query := automationSourceIdentity(r.db, source, sourceID, hash).
 		Where("(download_attempted = ? OR publish_attempted = ? OR state IN ?)", true, true, automationDownloadStates)
 	if exceptTaskID != "" {
-		query = query.Where("id <> ? AND COALESCE(source_task_id, '') <> ?", exceptTaskID, exceptTaskID)
+		query = query.Where("state IN ? OR (id <> ? AND COALESCE(source_task_id, '') <> ?)",
+			[]string{AutomationStateDeleting, AutomationStateDeleted}, exceptTaskID, exceptTaskID)
 	}
 	var existing int64
 	err := query.Count(&existing).Error
@@ -394,7 +402,7 @@ func (r *AutomationRepository) DownloadingTasks(limit int) ([]AutomationTaskProg
 func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 	rows := []AutomationReviewTask{}
 	err := r.db.Model(&AutomationTask{}).
-		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, snapshot").
+		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, duplicate_cleanup_attempted, snapshot").
 		Where("state IN ? OR (state = ? AND (message LIKE ? OR message LIKE ?))",
 			[]string{"needs_review", AutomationStateWaitingTarget, AutomationStateMediaReview}, AutomationStateWaitingMedia,
 			"已有人工截图待确认%", "%请在原生资料页%确认截图%").
@@ -404,17 +412,19 @@ func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 
 // AutomationReviewTask 包含待核对界面跳转所需的资料位置，原始快照保留在服务端。
 type AutomationReviewTask struct {
-	AutomationTaskProgress `gorm:"embedded"`
-	SourceID               string `json:"-"`
-	SourceHash             string `json:"-" gorm:"column:info_hash"`
-	TargetHash             string `json:"-"`
-	PublishConfirmedAt     int64  `json:"-"`
-	DownloadAttempted      bool   `json:"-"`
-	Snapshot               string `json:"-"`
-	ReviewKind             string `json:"review_kind" gorm:"-"`
-	SourceDetailURL        string `json:"source_detail_url,omitempty" gorm:"-"`
-	ReviewURL              string `json:"review_url,omitempty" gorm:"-"`
-	InfoHash               string `json:"info_hash,omitempty" gorm:"-"`
+	AutomationTaskProgress    `gorm:"embedded"`
+	SourceID                  string `json:"-"`
+	SourceHash                string `json:"-" gorm:"column:info_hash"`
+	TargetHash                string `json:"-"`
+	PublishConfirmedAt        int64  `json:"-"`
+	DownloadAttempted         bool   `json:"-"`
+	DuplicateCleanupAttempted bool   `json:"-"`
+	CanDelete                 bool   `json:"can_delete" gorm:"-"`
+	Snapshot                  string `json:"-"`
+	ReviewKind                string `json:"review_kind" gorm:"-"`
+	SourceDetailURL           string `json:"source_detail_url,omitempty" gorm:"-"`
+	ReviewURL                 string `json:"review_url,omitempty" gorm:"-"`
+	InfoHash                  string `json:"info_hash,omitempty" gorm:"-"`
 }
 
 // HasReviewMaintenanceSeed 验证维护页的站点和种子 ID 只会命中此任务的原始种子记录。
@@ -562,6 +572,9 @@ func (r *AutomationRepository) Cancel(id string, now time.Time) error {
 		if row.State == AutomationStateAlreadyExists || row.State == AutomationStateSkippedMedia || row.DuplicateCleanupAttempted {
 			return ErrAutomationFence
 		}
+		if row.State == AutomationStateDeleting || row.State == AutomationStateDeleted {
+			return ErrAutomationFence
+		}
 		if row.State == "cancelled" {
 			return nil
 		}
@@ -620,6 +633,14 @@ func (r *AutomationRepository) Retry(id string, now time.Time) error {
 		mediaReview := task.State == AutomationStateMediaReview
 		if (task.State != "failed" && task.State != AutomationStateWaitingTarget && !mediaReview) || task.PublishAttempted || task.BatchDuplicate || task.DuplicateCleanupAttempted {
 			return ErrAutomationFence
+		}
+		var deleted int64
+		if err := automationSourceIdentity(tx, task.Source, task.SourceID, task.InfoHash).
+			Where("state IN ?", []string{AutomationStateDeleting, AutomationStateDeleted}).Count(&deleted).Error; err != nil {
+			return err
+		}
+		if deleted > 0 {
+			return ErrAutomationDuplicate
 		}
 		if mediaReview && (task.QueueID != nil || (!task.DownloadAttempted && task.SourceTaskID == "")) {
 			return ErrAutomationFence

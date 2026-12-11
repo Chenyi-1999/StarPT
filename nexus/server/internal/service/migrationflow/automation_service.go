@@ -468,6 +468,7 @@ func (s *AutomationService) ListWebTasks(ctx context.Context) (map[string]any, i
 type automationTaskView struct {
 	repository.AutomationTask
 	SourceDetailURL string `json:"source_detail_url,omitempty"`
+	CanDelete       bool   `json:"can_delete"`
 }
 
 func (s *AutomationService) listTasksContext(ctx context.Context, presentSourceLinks bool) (map[string]any, int) {

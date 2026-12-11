@@ -18,15 +18,16 @@ var (
 var ErrAutomationDuplicateCleanupPending = errors.New("qB 已接受重复种子处理请求，结果仍待核对")
 
 type automationDuplicateTorrent struct {
-	Hash        string   `json:"hash"`
-	AddedOn     int64    `json:"added_on"`
-	SavePath    string   `json:"save_path"`
-	ContentPath string   `json:"content_path"`
-	State       string   `json:"state"`
-	Tags        string   `json:"tags"`
-	Progress    *float64 `json:"progress"`
-	AmountLeft  *int64   `json:"amount_left"`
-	AutoManaged *bool    `json:"auto_tmm"`
+	Hash         string   `json:"hash"`
+	AddedOn      int64    `json:"added_on"`
+	SavePath     string   `json:"save_path"`
+	ContentPath  string   `json:"content_path"`
+	DownloadPath string   `json:"download_path"`
+	State        string   `json:"state"`
+	Tags         string   `json:"tags"`
+	Progress     *float64 `json:"progress"`
+	AmountLeft   *int64   `json:"amount_left"`
+	AutoManaged  *bool    `json:"auto_tmm"`
 }
 
 // WithAutomationSourceAddedOn 返回使用已持久化添加时间复核源任务的下载器副本。

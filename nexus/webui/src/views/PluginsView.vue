@@ -124,7 +124,7 @@ onMounted(() => {
   <section
     ref="workspace"
     class="star-plugins"
-    :class="{ 'star-plugins--automation': current?.id === 'automation' }"
+    :class="{ 'star-plugins--workflow': current?.id === 'automation' || current?.id === 'tjupt-rss' }"
     aria-labelledby="plugins-heading"
     :aria-busy="Boolean(loading)"
     @scroll.passive="updateScrollPosition"
@@ -271,7 +271,7 @@ onMounted(() => {
     </div>
     <div v-else-if="loading" class="plugin-empty" role="status">正在读取插件列表…</div>
     <button
-      v-if="current?.id === 'automation' && canScrollToTop"
+      v-if="(current?.id === 'automation' || current?.id === 'tjupt-rss') && canScrollToTop"
       type="button"
       class="plugin-back-top"
       aria-label="回到顶部"
@@ -298,7 +298,7 @@ onMounted(() => {
   scrollbar-gutter: stable;
 }
 
-.star-plugins--automation {
+.star-plugins--workflow {
   max-width: 1520px;
 }
 
