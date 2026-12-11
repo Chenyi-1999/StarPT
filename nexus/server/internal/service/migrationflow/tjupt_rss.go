@@ -51,6 +51,11 @@ type TjuptDownloader struct {
 	Name string `json:"name"`
 }
 
+// TjuptDownloadCategory 是插件可选择的 qB 分类名称。
+type TjuptDownloadCategory struct {
+	Name string `json:"name"`
+}
+
 // TjuptTorrentStatus 是标签内任务与站点考核的匹配结果。
 type TjuptTorrentStatus struct {
 	Hash       string           `json:"hash"`
@@ -99,6 +104,25 @@ func (s *TjuptRSSService) Downloaders() []TjuptDownloader {
 		}
 	}
 	return items
+}
+
+// DownloadCategories 仅查询插件可用的已启用 qB 下载器分类，不执行下载器写入。
+func (s *TjuptRSSService) DownloadCategories(ctx context.Context, downloaderID string) ([]TjuptDownloadCategory, error) {
+	d, err := s.downloader(downloaderID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	names, err := d.TjuptFeedCategories(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]TjuptDownloadCategory, 0, len(names))
+	for _, name := range names {
+		items = append(items, TjuptDownloadCategory{Name: name})
+	}
+	return items, nil
 }
 
 // Preview 使用 RSS 元数据筛选候选。只读取订阅，预览不修改应用或下载器状态。

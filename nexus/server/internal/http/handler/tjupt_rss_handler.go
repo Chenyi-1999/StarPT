@@ -23,6 +23,14 @@ func RegisterTjuptRSS(g *gin.RouterGroup, service *migrationflow.TjuptRSSService
 	g.GET("/downloaders", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"items": service.Downloaders(), "retire_configured": service.RetireConfigured()})
 	})
+	g.GET("/downloaders/:id/categories", func(c *gin.Context) {
+		items, err := service.DownloadCategories(c.Request.Context(), c.Param("id"))
+		if err != nil {
+			tjuptRequestError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
 	g.POST("/preview", func(c *gin.Context) {
 		var req struct {
 			RSSURL string   `json:"rss_url"`

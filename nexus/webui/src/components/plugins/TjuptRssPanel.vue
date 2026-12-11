@@ -64,6 +64,10 @@ type Action = 'save' | 'refresh' | 'trial' | 'start' | 'stop' | 'preview' | 'sta
 const props = defineProps<{ enabled: boolean }>()
 
 const downloaders = ref<Downloader[]>([])
+const downloadCategories = ref<string[]>([])
+const categoriesLoading = ref(false)
+const categoriesError = ref(false)
+let categoryRequest: AbortController | undefined
 const feed = ref<FeedState | null>(null)
 const draft = ref<FeedSettings | null>(null)
 const rssURL = ref('')
@@ -125,6 +129,17 @@ const runLabel = computed(() => {
 const downloaderName = computed(() =>
   downloaders.value.find(({ id }) => id === feed.value?.settings.downloader_id)?.name || '未选择可用下载器',
 )
+const categoryDownloaderID = computed(() => {
+  const id = draft.value?.downloader_id
+  return props.enabled && downloaders.value.some(({ id: knownID }) => knownID === id) ? id : undefined
+})
+const categoryHelp = computed(() => {
+  if (!categoryDownloaderID.value) return '请先选择 qB 下载器。'
+  if (categoriesLoading.value) return '正在读取 qB 分类…'
+  if (categoriesError.value) return '暂时无法读取 qB 分类。'
+  if (!downloadCategories.value.length) return 'qB 暂无分类。'
+  return feed.value?.enabled ? '停止循环后可保存修改。' : '用于新加入的刷流种子。'
+})
 const workflowTabs = computed(() => [
   { id: 'rules' as const, icon: Setting, label: '运行配置', summary: hasUnsaved.value ? '有未保存修改' : 'RSS 与保种规则' },
   { id: 'run' as const, icon: Tickets, label: '运行状态', summary: '启停与试运行' },
@@ -154,13 +169,19 @@ function onSectionKeydown(event: KeyboardEvent, section: WorkflowSection) {
   document.getElementById(`tjupt-${next.id}-tab`)?.focus({ preventScroll: true })
 }
 
-async function request<T>(path: string, method = 'GET', payload?: object): Promise<T> {
+async function request<T>(
+  path: string,
+  method = 'GET',
+  payload?: object,
+  signal?: AbortSignal,
+): Promise<T> {
   const packageAction = path.match(/^\/feed\/(preview|status|trial|start|stop)$/)
   const url = packageAction
     ? `/api/plugins/tjupt-rss/actions/${packageAction[1]}`
     : '/api/plugins/tjupt' + path
   const response = await fetch(url, {
     method,
+    signal,
     headers: payload ? { 'Content-Type': 'application/json' } : undefined,
     body: payload ? JSON.stringify(payload) : undefined,
   })
@@ -191,6 +212,31 @@ async function load() {
     loadError.value = errorMessage(error, '读取北洋园插件配置失败。')
   } finally {
     loading.value = false
+  }
+}
+
+async function loadDownloadCategories() {
+  categoryRequest?.abort()
+  categoryRequest = undefined
+  downloadCategories.value = []
+  categoriesError.value = false
+  const id = categoryDownloaderID.value
+  categoriesLoading.value = Boolean(id)
+  if (!id) return
+  const controller = new AbortController()
+  categoryRequest = controller
+  try {
+    const { items } = await request<{ items: { name: string }[] }>(
+      `/downloaders/${encodeURIComponent(id)}/categories`,
+      'GET',
+      undefined,
+      controller.signal,
+    )
+    if (categoryRequest === controller) downloadCategories.value = items.map(({ name }) => name)
+  } catch {
+    if (categoryRequest === controller) categoriesError.value = true
+  } finally {
+    if (categoryRequest === controller) categoriesLoading.value = false
   }
 }
 
@@ -407,7 +453,12 @@ watch(() => props.enabled, (enabled) => {
     loading.value = false
   }
 })
-onUnmounted(() => window.clearInterval(pollTimer))
+watch(categoryDownloaderID, () => void loadDownloadCategories())
+onUnmounted(() => {
+  window.clearInterval(pollTimer)
+  categoryRequest?.abort()
+  categoryRequest = undefined
+})
 </script>
 
 <template>
@@ -473,7 +524,7 @@ onUnmounted(() => window.clearInterval(pollTimer))
           </label>
           <label class="field">
             <span>下载器</span>
-            <select v-model="draft.downloader_id" :disabled="!downloaders.length">
+            <select v-model="draft.downloader_id" :disabled="!downloaders.length" @change="draft.category = ''">
               <option value="">选择 qB 下载器</option>
               <option v-if="draft.downloader_id && !downloaders.some(({ id }) => id === draft?.downloader_id)" :value="draft.downloader_id" disabled>已保存的下载器不可用</option>
               <option v-for="item in downloaders" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -487,10 +538,28 @@ onUnmounted(() => window.clearInterval(pollTimer))
             <span>附加标签</span>
             <input v-model="draft.tags" type="text" placeholder="固定使用「北洋园」，附加标签可留空" />
           </label>
-          <label class="field">
-            <span>分类</span>
-            <input v-model="draft.category" type="text" placeholder="可选，留空不分类" />
-          </label>
+          <div class="field">
+            <label for="tjupt-download-category">下载分类</label>
+            <select
+              id="tjupt-download-category"
+              v-model="draft.category"
+              :disabled="!categoryDownloaderID || categoriesLoading"
+              aria-describedby="tjupt-download-category-help"
+            >
+              <option value="">不分类</option>
+              <option
+                v-if="draft.category && !downloadCategories.includes(draft.category)"
+                :value="draft.category"
+              >
+                {{ draft.category }}（当前分类）
+              </option>
+              <option v-for="name in downloadCategories" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <div class="category-feedback">
+              <span id="tjupt-download-category-help" role="status">{{ categoryHelp }}</span>
+              <button v-if="categoriesError" type="button" @click="loadDownloadCategories">重试</button>
+            </div>
+          </div>
           <div class="field">
             <div class="field-heading"><span id="tjupt-rss-size-label">种子体积范围（GiB）</span><TjuptHrDurationHint /></div>
             <div class="range-inputs" role="group" aria-labelledby="tjupt-rss-size-label">
@@ -824,6 +893,23 @@ onUnmounted(() => window.clearInterval(pollTimer))
   color: var(--star-muted, #a8b3cf);
   font-size: .85rem;
   font-weight: 600;
+}
+.category-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: .8rem;
+  font-weight: 400;
+}
+.category-feedback button {
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--star-accent, #b8a4ff);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
 }
 .field-heading {
   display: flex;

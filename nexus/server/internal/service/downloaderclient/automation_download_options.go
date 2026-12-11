@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // AutomationDownloadOptions 返回自动转种可用的源种分类与下载器默认目录。
@@ -35,15 +36,9 @@ func (d Downloader) AutomationDownloadOptions(ctx context.Context, includeCatego
 	if !includeCategories {
 		return result, nil
 	}
-	body, err := c.Get("torrents/categories", nil)
+	categories, err := readQBCategories(c)
 	if err != nil {
-		return result, errors.New("读取 qB 下载分类失败")
-	}
-	var categories map[string]struct {
-		SavePath string `json:"savePath"`
-	}
-	if json.Unmarshal(body, &categories) != nil || categories == nil {
-		return result, errors.New("qB 下载分类响应无效")
+		return result, err
 	}
 	for name, category := range categories {
 		if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "\x00\r\n") {
@@ -55,6 +50,51 @@ func (d Downloader) AutomationDownloadOptions(ctx context.Context, includeCatego
 	}
 	sort.Slice(result.Categories, func(i, j int) bool { return result.Categories[i].Name < result.Categories[j].Name })
 	return result, nil
+}
+
+// TjuptFeedCategories 只读取 qB 已有分类名称，不访问偏好设置或修改下载器。
+func (d Downloader) TjuptFeedCategories(ctx context.Context) ([]string, error) {
+	c, err := d.automationQBContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer c.client.CloseIdleConnections()
+	categories, err := readQBCategories(c)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(categories))
+	for name := range categories {
+		if !validTjuptFeedCategoryName(name) {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+type qbCategory struct {
+	SavePath string `json:"savePath"`
+}
+
+// readQBCategories 读取一次 qB 分类响应，供只读分类列表和目录计算共用。
+func readQBCategories(c *qbClient) (map[string]qbCategory, error) {
+	body, err := c.Get("torrents/categories", nil)
+	if err != nil {
+		return nil, errors.New("读取 qB 下载分类失败")
+	}
+	var categories map[string]qbCategory
+	if json.Unmarshal(body, &categories) != nil || categories == nil {
+		return nil, errors.New("qB 下载分类响应无效")
+	}
+	return categories, nil
+}
+
+// validTjuptFeedCategoryName 排除 RSS 配置无法原样保存的 qB 分类名称。
+func validTjuptFeedCategoryName(name string) bool {
+	return name != "" && len(name) <= 128 && strings.TrimSpace(name) == name &&
+		strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 func qbDefaultSavePath(c *qbClient) (string, error) {

@@ -56,6 +56,40 @@ func TestAutomationDownloadOptions(t *testing.T) {
 	}
 }
 
+// TestTjuptFeedCategories 仅调用 qB 分类 GET，并稳定排序空或非空结果。
+func TestTjuptFeedCategories(t *testing.T) {
+	var categoryBody atomic.Value
+	categoryBody.Store(`{"zeta":{},"alpha":{},"bad\nname":{}}`)
+	var categoriesCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-key" {
+			t.Errorf("unexpected method or auth for %s", r.URL.Path)
+		}
+		switch r.URL.Path {
+		case "/api/v2/app/version":
+			fmt.Fprint(w, "v5.3.1")
+		case "/api/v2/torrents/categories":
+			categoriesCalls.Add(1)
+			fmt.Fprint(w, categoryBody.Load().(string))
+		default:
+			t.Errorf("unexpected qB request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	d := Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}
+
+	names, err := d.TjuptFeedCategories(context.Background())
+	if err != nil || !reflect.DeepEqual(names, []string{"alpha", "zeta"}) || categoriesCalls.Load() != 1 {
+		t.Fatalf("categories = %v, error = %v, calls = %d", names, err, categoriesCalls.Load())
+	}
+	categoryBody.Store(`{}`)
+	names, err = d.TjuptFeedCategories(context.Background())
+	if err != nil || names == nil || len(names) != 0 || categoriesCalls.Load() != 2 {
+		t.Fatalf("empty categories = %#v, error = %v, calls = %d", names, err, categoriesCalls.Load())
+	}
+}
+
 // TestQBCategorySavePathKeepsRemotePathStyle 覆盖服务端系统不同及盘符、网络路径和根目录。
 func TestQBCategorySavePathKeepsRemotePathStyle(t *testing.T) {
 	for _, tc := range []struct{ base, relative, want string }{
