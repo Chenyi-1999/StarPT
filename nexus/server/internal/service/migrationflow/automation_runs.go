@@ -6,11 +6,15 @@ import (
 	"errors"
 
 	"github.com/pt-nexus/server/internal/repository"
+	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 )
 
 // processRuns 将持久扫描意图在事务外执行；每个候选预留都匹配扫描租约与执行授权。
 func (s *AutomationService) processRuns(ctx context.Context, current policy.Settings) {
+	if policy.Due(s.now(), current) {
+		s.processMonthlyScanRetry(ctx)
+	}
 	runs, err := s.repo.PendingRuns()
 	if err != nil {
 		return
@@ -19,7 +23,7 @@ func (s *AutomationService) processRuns(ctx context.Context, current policy.Sett
 		if ctx.Err() != nil {
 			return
 		}
-		if run.Scheduled && !current.Enabled {
+		if run.Scheduled && (!current.Enabled || !current.ScheduleEnabled) {
 			continue
 		}
 		token := automationID("scan")
@@ -27,12 +31,12 @@ func (s *AutomationService) processRuns(ctx context.Context, current policy.Sett
 		if err != nil {
 			continue
 		}
-		s.scanRun(ctx, claimed)
+		s.scanRun(ctx, claimed, "")
 	}
 }
 
 // scanRun 冻结路由、只读候选扫描和原子预留分离，API 幂等事务不会持有网络请求。
-func (s *AutomationService) scanRun(ctx context.Context, run repository.AutomationRun) {
+func (s *AutomationService) scanRun(ctx context.Context, run repository.AutomationRun, retrySettings string) {
 	if run.Execute && s.requirePluginEnabled(ctx) != nil {
 		_ = s.repo.PauseRunLeased(run, run.Selected)
 		return
@@ -103,6 +107,12 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		if batch && prior > 0 {
 			state = "batch_active"
 			message = "候选补扫失败，继续核对已预留的本批任务"
+		} else if s.deferMonthlyScanOnReadFailure(run, err) {
+			observed.finish(false, "候选读取失败，等待自动重试", "")
+			return
+		} else if run.Scheduled && message == acquireautomation.ReadTransportFailureMessage {
+			// 月末已无退避窗口，该结论不再匹配升级时的历史读取错误。
+			message = "候选读取失败，已无本月重试时间"
 		}
 		_ = s.repo.FinishRunLeased(run, state, message, "[]", run.Selected+prior, s.now())
 		return
@@ -136,7 +146,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 			}
 			raw, _ := json.Marshal(route)
 			task := repository.AutomationTask{ID: automationID("auto"), RunID: run.ID, Month: run.Month, Source: route.Source.ID, Target: route.Target.ID, SourceID: c.ID, Title: c.Title, InfoHash: c.InfoHash, Size: c.Size, Seeders: c.Seeders, Official: c.Official, Snapshot: string(raw), DownloaderID: route.Settings.DownloaderID, SavePath: route.Settings.SavePath, State: "reserved", Explicit: run.Explicit, CreatedAt: s.now().UnixMilli(), UpdatedAt: s.now().UnixMilli(), BatchCheck: batch}
-			err = s.repo.ReserveForRun(&task, route.Settings.MonthlyLimit, 0, run.ID, run.LeaseToken, s.now())
+			err = s.repo.ReserveForRun(&task, route.Settings.MonthlyLimit, 0, run.ID, run.LeaseToken, s.now(), retrySettings)
 			if err != nil {
 				if errors.Is(err, repository.ErrAutomationPluginDisabled) {
 					selected := run.Selected
@@ -155,6 +165,14 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 					c.Eligible = false
 					c.Reasons = append(c.Reasons, "源种子已有下载记录或已被其他自动任务预留")
 					continue
+				}
+				if errors.Is(err, repository.ErrAutomationRetrySettingsChanged) {
+					if err := s.repo.ParkMonthlyScanRetry(run, run.Selected+count, batch && count > 0, s.now()); err == nil {
+						observed.finish(false, "规则已改变，重新读取后继续", "")
+						return
+					}
+					message = "扫描期间规则已改变或执行已关闭，保留已有预留"
+					break
 				}
 				if errors.Is(err, repository.ErrAutomationFence) {
 					message = "扫描授权或租约已改变，停止新增任务"

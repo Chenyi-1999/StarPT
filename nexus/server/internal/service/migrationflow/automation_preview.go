@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
-	"time"
 
+	"github.com/pt-nexus/server/internal/repository"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 )
 
@@ -52,34 +52,32 @@ type automationPreviewSettings struct {
 
 // Preview 为机器接口读取并筛选候选，不保存网页快照或改变执行状态。
 func (s *AutomationService) Preview(ctx context.Context, body map[string]any) (map[string]any, int) {
-	return s.preview(ctx, body, 0)
-}
-
-// WebPreview 只在扫描成功后保存网页快照。重叠请求按开始顺序保留最新成功结果。
-func (s *AutomationService) WebPreview(ctx context.Context, body map[string]any) (map[string]any, int) {
-	clock := time.Now().UnixNano()
-	for {
-		previous := s.previewStarted.Load()
-		startedAt := max(clock, previous+1)
-		if s.previewStarted.CompareAndSwap(previous, startedAt) {
-			return s.preview(ctx, body, startedAt)
-		}
-	}
-}
-
-// LatestWebPreview 恢复网页预览，读取数据库，不重新访问站点或下载器。
-func (s *AutomationService) LatestWebPreview(ctx context.Context) (map[string]any, int) {
-	row, err := s.repo.WithContext(ctx).LatestPreview()
+	task := s.migrate.observeTask("candidate_preview", "获取预览候选", automationPluginRoute)
+	defer task.finish(false, "预览未完成", "")
+	v, err, status := s.previewSettings(ctx, body)
 	if err != nil {
-		return automationError(errors.New("候选预览读取失败"), 500)
+		return automationError(err, status)
 	}
+	rows, snapshot, err := s.scanPreview(ctx, v, task)
+	if err != nil {
+		if ctx.Err() != nil {
+			task.finish(false, "预览已中断", "")
+		}
+		return automationError(err, 400)
+	}
+	task.finish(true, "预览完成", candidateResultProgress(rows))
+	return map[string]any{"success": true, "candidates": rows, "settings": v, "source_digest": snapshot.Source.Digest, "target_digest": snapshot.targetDigest()}, 200
+}
+
+// decodeWebPreview 读取展示快照并拒绝旧版未核对分类的可选候选。
+func decodeWebPreview(row *repository.AutomationPreviewRecord) (map[string]any, error) {
 	if row == nil {
-		return map[string]any{"success": true, "preview": nil}, 200
+		return nil, nil
 	}
 	var snapshot automationPreviewSnapshot
 	if err := json.Unmarshal([]byte(row.JSON), &snapshot); err != nil ||
 		snapshot.Candidates == nil || row.PreviewedAt <= 0 {
-		return automationError(errors.New("已有候选预览格式无效"), 500)
+		return nil, errors.New("已有候选预览格式无效")
 	}
 	for i := range snapshot.Candidates {
 		candidate := &snapshot.Candidates[i]
@@ -100,16 +98,14 @@ func (s *AutomationService) LatestWebPreview(ctx context.Context) (map[string]an
 	if snapshot.TargetDigest != "" {
 		preview["target_digest"] = snapshot.TargetDigest
 	}
-	return map[string]any{"success": true, "preview": preview}, 200
+	return preview, nil
 }
 
-func (s *AutomationService) preview(ctx context.Context, body map[string]any, startedAt int64) (map[string]any, int) {
-	task := s.migrate.observeTask("candidate_preview", "获取预览候选", automationPluginRoute)
-	defer task.finish(false, "预览未完成", "")
-	repo := s.repo.WithContext(ctx)
-	v, err := s.settings(repo)
+// previewSettings 在接受任务前合并和校验请求配置，只读取已保存设置。
+func (s *AutomationService) previewSettings(ctx context.Context, body map[string]any) (policy.Settings, error, int) {
+	v, err := s.settings(s.repo.WithContext(ctx))
 	if err != nil {
-		return automationError(errors.New("配置读取失败"), 500)
+		return v, errors.New("配置读取失败"), 500
 	}
 	if patch, ok := body["settings"].(map[string]any); ok {
 		v, err = policy.MergeSettings(v, patch)
@@ -117,37 +113,19 @@ func (s *AutomationService) preview(ctx context.Context, body map[string]any, st
 		v, err = policy.MergeSettings(v, body)
 	}
 	if err != nil {
-		return automationError(err, 400)
+		return v, err, 400
 	}
+	return v, nil, 200
+}
+
+// scanPreview 解析站点并执行仅供展示的扫描，沿用下载前核对规则。
+func (s *AutomationService) scanPreview(ctx context.Context, v policy.Settings, task taskObservation) ([]policy.Candidate, automationSnapshot, error) {
 	snapshot, err := s.resolveAutomationTargets(ctx, v)
 	if err != nil {
-		return automationError(err, 400)
+		return nil, snapshot, err
 	}
 	rows, err := s.scanAutomationTargets(ctx, snapshot, task, nil)
-	if err != nil {
-		if ctx.Err() != nil {
-			task.finish(false, "预览已中断", "")
-		}
-		return automationError(err, 400)
-	}
-	result := map[string]any{"success": true, "candidates": rows, "settings": v, "source_digest": snapshot.Source.Digest, "target_digest": snapshot.targetDigest()}
-	if startedAt > 0 {
-		task.update("保存预览结果", candidateResultProgress(rows))
-		payload, err := json.Marshal(buildWebPreviewSnapshot(rows, snapshot))
-		if err != nil {
-			return automationError(errors.New("候选预览格式无效"), 500)
-		}
-		previewedAt := s.now().UnixMilli()
-		saved, err := repo.SavePreview(startedAt, previewedAt, string(payload))
-		if err != nil {
-			task.finish(false, "保存预览失败", "")
-			return automationError(errors.New("候选预览保存失败"), 500)
-		}
-		result["previewed_at"] = previewedAt
-		result["preview_saved"] = saved
-	}
-	task.finish(true, "预览完成", candidateResultProgress(rows))
-	return result, 200
+	return rows, snapshot, err
 }
 
 func buildWebPreviewSnapshot(rows []policy.Candidate, route automationSnapshot) automationPreviewSnapshot {

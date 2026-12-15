@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,15 +25,16 @@ func TestWebAutomationPreviewPersistsAcrossReopen(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 23, 4, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
-	if result, status := s.LatestWebPreview(ctx); status != 200 || result["preview"] != nil {
+	if result, status := s.LatestWebPreview(ctx); status != 200 || result["preview"] != nil || result["job"] != nil {
 		t.Fatalf("initial preview should be absent: %d %+v", status, result)
 	}
 
 	automationFakePages(t, s)
-	result, status := s.WebPreview(ctx, map[string]any{"min_seeders": 4, "save_path": "/fixture-private-path"})
-	if status != 200 || result["previewed_at"] != now.UnixMilli() || result["preview_saved"] != true {
-		t.Fatalf("web preview failed: %d %+v", status, result)
+	job := startAndWaitWebPreview(t, s, map[string]any{"min_seeders": 4, "save_path": "/fixture-private-path"})
+	if job.Status != "succeeded" || job.PreviewedAt != now.UnixMilli() {
+		t.Fatalf("web preview failed: %+v", job)
 	}
+	result := getWebPreviewFixture(t, s)
 	row, err := s.repo.LatestPreview()
 	if err != nil || row == nil {
 		t.Fatalf("web preview not persisted: %+v %v", row, err)
@@ -105,8 +107,8 @@ func TestWebAutomationPreviewRetainsSuccessOnFailureAndReplacesWithEmptySuccess(
 	if result, status := s.LatestWebPreview(ctx); status != 200 || result["preview"] != nil {
 		t.Fatalf("machine preview wrote a web snapshot: %d %+v", status, result)
 	}
-	if result, status := s.WebPreview(ctx, nil); status != 200 || result["preview_saved"] != true {
-		t.Fatalf("initial web preview failed: %d %+v", status, result)
+	if job := startAndWaitWebPreview(t, s, nil); job.Status != "succeeded" {
+		t.Fatalf("initial web preview failed: %+v", job)
 	}
 	committed, err := s.repo.LatestPreview()
 	if err != nil || committed == nil {
@@ -115,8 +117,8 @@ func TestWebAutomationPreviewRetainsSuccessOnFailureAndReplacesWithEmptySuccess(
 	s.scanner.Client.Transport = automationTransport(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("fixture request failed")
 	})
-	if result, status := s.WebPreview(ctx, nil); status == 200 {
-		t.Fatalf("failed scan was reported as successful: %+v", result)
+	if job := startAndWaitWebPreview(t, s, nil); job.Status != "failed" || job.PreviewedAt != 0 {
+		t.Fatalf("failed scan was reported as successful: %+v", job)
 	}
 	unchanged, err := s.repo.LatestPreview()
 	if err != nil || unchanged == nil || *unchanged != *committed {
@@ -135,8 +137,8 @@ func TestWebAutomationPreviewRetainsSuccessOnFailureAndReplacesWithEmptySuccess(
 	s.scanner.Client.Transport = automationTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("<p>没有找到种子</p>")), Header: make(http.Header)}, nil
 	})
-	if result, status := s.WebPreview(ctx, nil); status != 200 || result["preview_saved"] != true {
-		t.Fatalf("empty scan did not save: %d %+v", status, result)
+	if job := startAndWaitWebPreview(t, s, nil); job.Status != "succeeded" {
+		t.Fatalf("empty scan did not save: %+v", job)
 	}
 	if rows := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate); rows == nil || len(rows) != 0 {
 		t.Fatalf("empty scan did not replace snapshot with an empty array: %+v", rows)
@@ -146,13 +148,13 @@ func TestWebAutomationPreviewRetainsSuccessOnFailureAndReplacesWithEmptySuccess(
 
 func TestWebAutomationPreviewIgnoresLateOlderCompletion(t *testing.T) {
 	s, db := automationFixture(t)
-	automationFakePages(t, s, "Newer-GROUP")
-	if result, status := s.preview(context.Background(), nil, 2); status != 200 || result["preview_saved"] != true {
-		t.Fatalf("newer scan failed: %d %+v", status, result)
+	payload := `{"candidates":[{"id":"1","title":"Newer-GROUP"}],"settings":{}}`
+	if saved, err := s.repo.SavePreview(time.Now().Add(time.Hour).UnixNano(), s.now().UnixMilli(), payload); err != nil || !saved {
+		t.Fatalf("could not seed newer preview: %v %v", saved, err)
 	}
 	automationFakePages(t, s, "Older-GROUP")
-	if result, status := s.preview(context.Background(), nil, 1); status != 200 || result["preview_saved"] != false {
-		t.Fatalf("older result should be returned but not persisted: %d %+v", status, result)
+	if job := startAndWaitWebPreview(t, s, nil); job.Status != "failed" || job.PreviewedAt != 0 {
+		t.Fatalf("older scan should not report the newer snapshot as its own: %+v", job)
 	}
 	rows := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate)
 	if len(rows) != 1 || rows[0].Title != "Newer-GROUP" {
@@ -162,6 +164,69 @@ func TestWebAutomationPreviewIgnoresLateOlderCompletion(t *testing.T) {
 	if err := db.Model(&repository.AutomationPreviewRecord{}).Count(&count).Error; err != nil || count != 1 {
 		t.Fatalf("preview should use one row: %d %v", count, err)
 	}
+}
+
+func TestWebAutomationPreviewMergesRunningRequestsAndSurvivesDisconnect(t *testing.T) {
+	s, db := automationFixture(t)
+	s.migrate = NewMigrateService(nil, nil)
+	payload := `{"candidates":[{"id":"17","title":"Previous result"}],"settings":{}}`
+	if saved, err := s.repo.SavePreview(1, s.now().Add(-time.Minute).UnixMilli(), payload); err != nil || !saved {
+		t.Fatalf("could not seed previous preview: %v %v", saved, err)
+	}
+	automationFakePages(t, s)
+	transport := s.scanner.Client.Transport
+	scanning := make(chan struct{})
+	release := make(chan struct{})
+	var first sync.Once
+	s.scanner.Client.Transport = automationTransport(func(req *http.Request) (*http.Response, error) {
+		first.Do(func() { close(scanning) })
+		select {
+		case <-release:
+			return transport.RoundTrip(req)
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	})
+	var unblock sync.Once
+	t.Cleanup(func() { unblock.Do(func() { close(release) }) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	body := map[string]any{"settings": map[string]any{"min_seeders": 4}}
+	result, status := s.WebPreview(ctx, body)
+	job, ok := result["job"].(automationPreviewJobView)
+	if status != 202 || !ok || job.Status != "running" {
+		t.Fatalf("preview did not immediately return a running job: %d %+v", status, result)
+	}
+	cancel()
+	select {
+	case <-scanning:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client disconnect stopped the background scan")
+	}
+	current, status := s.LatestWebPreview(context.Background())
+	if active, ok := current["job"].(automationPreviewJobView); status != 200 || !ok ||
+		active.Status != "running" || active.Message != "正在读取源站列表" {
+		t.Fatalf("scan progress was not available while the source was blocked: %d %+v", status, current)
+	}
+	if old := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate); len(old) != 1 || old[0].ID != "17" {
+		t.Fatalf("running scan replaced the previous result: %+v", old)
+	}
+	for _, tc := range []struct {
+		seeders int
+		want    int
+	}{{4, 202}, {5, 409}} {
+		result, status := s.WebPreview(context.Background(), map[string]any{"min_seeders": tc.seeders})
+		got, ok := result["job"].(automationPreviewJobView)
+		if status != tc.want || !ok || got.ID != job.ID || got.Status != "running" {
+			t.Fatalf("wrong response while a job is running: %d %+v", status, result)
+		}
+	}
+	unblock.Do(func() { close(release) })
+	if got := waitWebPreview(t, s, job.ID); got.Status != "succeeded" || got.ProgressText == "" {
+		t.Fatalf("disconnected preview did not finish: %+v", got)
+	}
+	assertWebPreviewDidNotWriteExecutionRows(t, db)
 }
 
 func TestWebAutomationPreviewStoresOnlyDisplayData(t *testing.T) {
@@ -228,8 +293,8 @@ func TestAutomationRunRejectsPreviewWhenSiteOriginChangedWithSameID(t *testing.T
 			s, db := automationFixture(t)
 			ctx := context.Background()
 			automationFakePages(t, s)
-			if result, status := s.WebPreview(ctx, nil); status != 200 {
-				t.Fatalf("web preview failed: %d %+v", status, result)
+			if job := startAndWaitWebPreview(t, s, nil); job.Status != "succeeded" {
+				t.Fatalf("web preview failed: %+v", job)
 			}
 			preview := getWebPreviewFixture(t, s)
 			if result, status := s.UpdateSettings(map[string]any{"downloader_id": "qb", "save_path": "/fixture"}); status != 200 {
@@ -262,6 +327,40 @@ func getWebPreviewFixture(t *testing.T, s *AutomationService) map[string]any {
 		t.Fatalf("expected persisted preview: %d %+v", status, result)
 	}
 	return preview
+}
+
+func startAndWaitWebPreview(t *testing.T, s *AutomationService, body map[string]any) automationPreviewJobView {
+	t.Helper()
+	result, status := s.WebPreview(context.Background(), body)
+	job, ok := result["job"].(automationPreviewJobView)
+	if status != 202 || !ok || job.Status != "running" || job.ID == "" {
+		t.Fatalf("web preview was not accepted: %d %+v", status, result)
+	}
+	return waitWebPreview(t, s, job.ID)
+}
+
+func waitWebPreview(t *testing.T, s *AutomationService, id string) automationPreviewJobView {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		result, status := s.LatestWebPreview(context.Background())
+		job, ok := result["job"].(automationPreviewJobView)
+		if status != 200 || !ok || job.ID != id {
+			t.Fatalf("web preview disappeared: %d %+v", status, result)
+		}
+		if job.Status != "running" {
+			if job.Status == "succeeded" {
+				preview, ok := result["preview"].(map[string]any)
+				if !ok || preview["previewed_at"] != job.PreviewedAt {
+					t.Fatalf("completed job and preview timestamps differ: %+v", result)
+				}
+			}
+			return job
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("web preview did not complete")
+	return automationPreviewJobView{}
 }
 
 func assertWebPreviewDidNotWriteExecutionRows(t *testing.T, db *gorm.DB) {

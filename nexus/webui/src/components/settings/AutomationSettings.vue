@@ -278,12 +278,24 @@
           <section class="rule-group" aria-labelledby="automation-publish-title">
             <h4 id="automation-publish-title">发布与目标种子</h4>
             <div class="form-grid">
-              <el-form-item label="目标种子标签">
-                <el-input
-                  v-model="form.target_tags"
+              <el-form-item label="目标种子标签" class="full-width">
+                <el-select
+                  v-model="selectedTargetTags"
+                  multiple
+                  filterable
+                  allow-create
+                  default-first-option
                   clearable
-                  placeholder="多个标签用英文逗号分隔"
-                />
+                  :loading="downloadOptionsLoading"
+                  placeholder="选择标签或输入后按回车"
+                  no-data-text="暂无标签，可手动输入"
+                >
+                  <el-option v-for="tag in downloadTags" :key="tag" :label="tag" :value="tag" />
+                </el-select>
+                <div v-if="downloadTagsError" class="hint download-options-feedback" role="status">
+                  <span>{{ downloadTagsError }}</span>
+                  <el-button link type="primary" @click="loadDownloadOptions">重试</el-button>
+                </div>
               </el-form-item>
               <el-form-item label="目标种子分类">
                 <el-input v-model="form.target_category" clearable placeholder="qB 分类，可留空" />
@@ -343,11 +355,14 @@
             @toggle="previewExpanded = !previewExpanded"
           />
           <el-button :loading="previewing" @click="preview">
-            {{ previewError ? '重试预览' : hasPreview ? '重新预览' : '预览候选' }}
+            {{ previewing ? '预览中' : previewError ? '重试预览' : hasPreview ? '重新预览' : '预览候选' }}
           </el-button>
         </div></template
       >
       <div id="automation-candidates" v-show="previewExpanded">
+        <p v-if="previewing" class="hint" role="status" aria-live="polite">
+          {{ previewProgress }}{{ hasPreview ? ' · 下方为上次结果' : '' }}
+        </p>
         <el-alert
           v-if="previewError"
           :title="previewError"
@@ -367,6 +382,7 @@
               plain
               :disabled="
                 !pluginEnabled ||
+                previewing ||
                 !selected.length ||
                 previewSitesMismatch ||
                 batchIntervalDirty ||
@@ -395,7 +411,7 @@
           :closable="false"
           show-icon
         />
-        <div v-if="!hasPreview || !candidates.length" class="empty-preview">
+        <div v-if="!hasPreview || !candidates.length" v-show="!previewing" class="empty-preview">
           <Search aria-hidden="true" />
           <div>
             <strong>{{ hasPreview ? '暂无符合条件的候选' : '等待候选预览' }}</strong>
@@ -576,6 +592,9 @@
                     <el-tag :type="runStatus(row).type" effect="plain">{{
                       runStatus(row).label
                     }}</el-tag>
+                    <div v-if="row.next_retry_at && row.status === 'failed'" class="row-meta">
+                      下次重试 {{ formatRunTime(row.next_retry_at) }}
+                    </div>
                     <div v-if="row.next_batch_at" class="row-meta">
                       下批预计 {{ formatRunTime(row.next_batch_at) }}
                     </div>
@@ -715,7 +734,13 @@ const activeSection = ref<WorkflowSection>('rules')
 
 type Site = { id: string; name: string; baseURL: string }
 type DownloadCategory = { name: string; save_path: string }
-type DownloadOptions = { categories: DownloadCategory[]; default_save_path: string }
+type DownloadOptions = {
+  categories: DownloadCategory[]
+  default_save_path: string
+  tags?: string[]
+  tags_error?: string
+  categories_error?: string
+}
 type Candidate = {
   id: string
   title: string
@@ -771,6 +796,7 @@ type AutomationRun = {
   message?: string
   created_at?: number
   next_batch_at?: number
+  next_retry_at?: number
 }
 const safeDetailUrl = (value?: string): string => {
   if (!value) return ''
@@ -842,10 +868,12 @@ const runBadges: Record<string, StatusBadge> = {
   paused: { label: '已暂停', type: 'warning' },
   failed: { label: '失败', type: 'danger' },
 }
-const runStatus = (run: AutomationRun): StatusBadge =>
-  run.next_batch_at && run.status === 'batch_active'
+const runStatus = (run: AutomationRun): StatusBadge => {
+  if (run.status === 'failed' && run.next_retry_at) return { label: '等待重试', type: 'warning' }
+  return run.next_batch_at && run.status === 'batch_active'
     ? { label: '批次间隔', type: 'warning' }
     : (runBadges[run.status] ?? { label: run.status || '未知', type: 'info' })
+}
 const deletingTaskID = ref('')
 const deleteLabel = (task: AutomationTask) => (task.state === 'deleting' ? '核对删除' : '删除')
 const canRetry = (task: AutomationTask) =>
@@ -857,6 +885,7 @@ const loading = ref(false),
   refreshingRecords = ref(false),
   saving = ref(false),
   previewing = ref(false),
+  previewProgress = ref('正在提交预览'),
   running = ref(false),
   error = ref(''),
   previewError = ref(''),
@@ -889,6 +918,14 @@ const loading = ref(false),
   now = ref(Date.now()),
   quota = ref<Record<string, unknown>>({})
 let previewRequestId = 0
+let previewTimer: ReturnType<typeof setTimeout> | undefined
+type PreviewJob = {
+  id: string
+  status: 'running' | 'succeeded' | 'failed'
+  message?: string
+  progress_text?: string
+  previewed_at?: number
+}
 let reviewRequest: Promise<void> | undefined
 let reviewTimer: ReturnType<typeof setInterval> | undefined
 let runTimer: ReturnType<typeof setInterval> | undefined
@@ -925,6 +962,15 @@ const form = reactive({
 const minLeechers = ref(0),
   reserveSpace = ref(0)
 const downloadCategories = ref<DownloadCategory[]>([])
+const downloadTags = ref<string[]>([])
+const downloadTagsError = ref('')
+const splitTags = (value: string) => value.split(',').map((tag) => tag.trim()).filter(Boolean)
+const selectedTargetTags = computed({
+  get: () => splitTags(form.target_tags || ''),
+  set: (tags: string[]) => {
+    form.target_tags = [...new Set(tags.flatMap(splitTags))].join(',')
+  },
+})
 const defaultSavePath = ref('')
 const downloadOptionsLoading = ref(false)
 const downloadOptionsError = ref('')
@@ -959,6 +1005,8 @@ const loadDownloadOptions = async () => {
   downloadOptionsError.value = ''
   downloadOptionsLoading.value = false
   downloadCategories.value = []
+  downloadTags.value = []
+  downloadTagsError.value = ''
   defaultSavePath.value = ''
   if (!form.downloader_id || !rulesExpanded.value || activeSection.value !== 'rules') return
 
@@ -972,10 +1020,14 @@ const loadDownloadOptions = async () => {
     })
     if (downloadOptionsRequest !== controller) return
     downloadCategories.value = data.categories ?? []
+    downloadTags.value = data.tags ?? []
+    downloadTagsError.value = data.tags_error ?? ''
+    downloadOptionsError.value = data.categories_error ?? ''
     defaultSavePath.value = data.default_save_path ?? ''
   } catch {
     if (downloadOptionsRequest === controller && !controller.signal.aborted) {
       downloadOptionsError.value = '读取 qB 下载选项失败。'
+      downloadTagsError.value = '标签读取失败，可手动输入'
     }
   } finally {
     if (downloadOptionsRequest === controller) {
@@ -1057,45 +1109,67 @@ const applyPreview = (preview: PreviewSnapshot | null) => {
   previewTargetDigest.value = preview?.target_digest
   selected.value = []
 }
-const restorePreview = async (allowDuringPreview = false) => {
-  if (previewing.value && !allowDuringPreview) return false
-  const requestId = ++previewRequestId
+const showSnapshot = (snapshot: PreviewSnapshot | null) => {
+  if (!snapshot) return applyPreview(null)
+  if (!Array.isArray(snapshot.candidates)) throw new Error('预览结果无效')
+  const current = {
+    candidates: candidates.value,
+    settings: previewSettings.value ?? undefined,
+    source_digest: previewSourceDigest.value,
+    target_digest: previewTargetDigest.value,
+  }
+  if (
+    hasPreview.value &&
+    snapshot.previewed_at === previewedAt.value &&
+    previewSnapshotKey(snapshot) === previewSnapshotKey(current)
+  ) return
+  applyPreview(snapshot)
+}
+const followPreview = (job: PreviewJob, requestId: number) => {
+  previewing.value = true
+  previewError.value = ''
+  previewProgress.value = [job.message, job.progress_text].filter(Boolean).join(' · ') || '后台预览中'
+  previewTimer = setTimeout(() => void readPreview(requestId, job.id), 3000)
+}
+const readPreview = async (requestId: number, expectedID?: string, failures = 0) => {
+  if (requestId !== previewRequestId) return
   try {
-    const response = await axios.get('/api/automation/preview')
-    if (requestId !== previewRequestId || response.data?.success !== true) return false
-    const preview = response.data.preview
-    if (preview === null) {
-      applyPreview(null)
-      return true
+    const { data } = await axios.get('/api/automation/preview', { timeout: 15000 })
+    if (requestId !== previewRequestId) return
+    if (!data?.success) throw new Error('预览读取失败')
+    const job: PreviewJob | null = data.job
+    const snapshot: PreviewSnapshot | null = data.preview
+    if (job?.status === 'running') {
+      if (!hasPreview.value && snapshot) showSnapshot(snapshot)
+      followPreview(job, requestId)
+      return
     }
-    if (!preview || !Array.isArray(preview.candidates)) return false
-    const previewTime = Number(preview.previewed_at) || undefined
-    const snapshot: PreviewSnapshot = {
-      candidates: preview.candidates,
-      settings: preview.settings,
-      previewed_at: previewTime,
-      source_digest: preview.source_digest,
-      target_digest: preview.target_digest,
+    previewing.value = false
+    if (job?.status === 'succeeded' && (!snapshot || job.previewed_at !== snapshot.previewed_at))
+      throw new Error('预览结果尚未同步')
+    showSnapshot(snapshot)
+    if (expectedID && !job) previewError.value = '预览已中断，请重试'
+    else if (job?.status === 'failed') previewError.value = job.message || '预览失败，请重试'
+    else {
+      previewError.value = ''
+      if (expectedID && job?.id === expectedID && job.status === 'succeeded')
+        ElMessage.success('预览完成，共 ' + candidates.value.length + ' 个候选')
     }
-    if (
-      hasPreview.value &&
-      previewTime !== undefined &&
-      previewTime === previewedAt.value &&
-      previewSnapshotKey(snapshot) ===
-        previewSnapshotKey({
-          candidates: candidates.value,
-          settings: previewSettings.value ?? undefined,
-          previewed_at: previewedAt.value ?? undefined,
-          source_digest: previewSourceDigest.value,
-          target_digest: previewTargetDigest.value,
-        })
-    )
-      return true
-    applyPreview(snapshot)
-    return true
   } catch {
-    // A failed refresh keeps the last successfully loaded preview visible.
-    return false
+    if (requestId !== previewRequestId) return
+    if (failures < 3) {
+      previewProgress.value = '正在重新获取预览状态'
+      previewTimer = setTimeout(() => void readPreview(requestId, expectedID, failures + 1), 5000)
+      return
+    }
+    previewing.value = false
+    previewError.value = '暂时无法获取预览状态，请刷新查看'
+  }
+}
+const restorePreview = () => {
+  if (!previewing.value) {
+    clearTimeout(previewTimer)
+    return readPreview(++previewRequestId)
   }
 }
 const siteName = (id?: string) => sites.value.find((site) => site.id === id)?.name || id || '未设置'
@@ -1216,7 +1290,7 @@ const workflowTabs = computed(() => [
     id: 'candidates' as const,
     icon: Search,
     label: '候选预览',
-    summary: hasPreview.value ? `${eligibleCount.value} 个可选` : '查看符合条件的资源',
+    summary: previewing.value ? '后台预览中' : hasPreview.value ? `${eligibleCount.value} 个可选` : '查看符合条件的资源',
   },
   {
     id: 'records' as const,
@@ -1493,43 +1567,29 @@ const save = async () => {
   }
 }
 const preview = async () => {
+  if (previewing.value) return
   previewExpanded.value = true
   previewError.value = ''
+  previewProgress.value = '正在提交预览'
   previewing.value = true
   const requestId = ++previewRequestId
   try {
-    const r = await axios.post('/api/automation/preview', payload())
+    const { data } = await axios.post('/api/automation/preview', payload(), { timeout: 15000 })
     if (requestId !== previewRequestId) return
-    if (r.data?.success === false || !Array.isArray(r.data?.candidates))
-      throw new Error(r.data?.message || '预览结果无效')
-    previewExpanded.value = true
-    if (r.data.preview_saved === false) {
-      const restored = await restorePreview(true)
-      ElMessage.info(
-        restored
-          ? '预览已完成，但有更新的结果先保存；已加载最新保存的候选。'
-          : '预览已完成，但没有保存为最新结果；保留当前显示的候选。',
-      )
-      return
-    }
-    const rows = r.data.candidates
-    applyPreview({
-      candidates: rows,
-      settings: r.data.settings,
-      previewed_at: Number(r.data.previewed_at) || Date.now(),
-      source_digest: r.data.source_digest,
-      target_digest: r.data.target_digest,
-    })
-    ElMessage.success(`预览完成，共 ${rows.length} 个候选`)
+    if (!data?.success || !data.job?.id) throw new Error(data?.message || '预览提交失败')
+    if (data.job.status === 'running') followPreview(data.job, requestId)
+    else await readPreview(requestId, data.job.id)
   } catch (e) {
     if (requestId !== previewRequestId) return
+    if (axios.isAxiosError(e) && e.response?.status === 409 && e.response.data?.job?.id) {
+      previewing.value = false
+      previewError.value = '其他规则正在预览，完成后可重试'
+      return
+    }
+    previewing.value = false
     previewError.value = axios.isAxiosError(e)
       ? e.response?.data?.message || e.response?.data?.error || e.message
-      : e instanceof Error
-        ? e.message
-        : '预览失败'
-  } finally {
-    previewing.value = false
+      : e instanceof Error ? e.message : '预览提交失败'
   }
 }
 const runRequest = async (
@@ -1576,7 +1636,7 @@ const runRequest = async (
 const run = () => runRequest()
 const enqueueSelected = () => {
   const snapshotSettings = previewSettings.value
-  if (running.value || !selected.value.length || previewSitesMismatch.value || !snapshotSettings)
+  if (previewing.value || running.value || !selected.value.length || previewSitesMismatch.value || !snapshotSettings)
     return
   return runRequest(
     selected.value.map((x) => x.id),
@@ -1696,6 +1756,8 @@ onMounted(() => {
   }, 1000)
 })
 onUnmounted(() => {
+  ++previewRequestId
+  clearTimeout(previewTimer)
   downloadOptionsRequest?.abort()
   if (reviewTimer) clearInterval(reviewTimer)
   if (runTimer) clearInterval(runTimer)

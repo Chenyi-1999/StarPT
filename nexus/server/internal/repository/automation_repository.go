@@ -55,6 +55,8 @@ type AutomationRun struct {
 	CreatedAt      int64   `json:"created_at"`
 	FinishedAt     int64   `json:"finished_at"`
 	NextBatchAt    int64   `json:"next_batch_at,omitempty" gorm:"index;not null;default:0"`
+	NextRetryAt    int64   `json:"next_retry_at,omitempty" gorm:"not null;default:0"`
+	ScanRetryCount int     `json:"scan_retry_count,omitempty" gorm:"not null;default:0"`
 	Selected       int     `json:"selected"`
 	CandidatesJSON string  `json:"-" gorm:"type:text"`
 	Execute        bool    `json:"execute"`
@@ -1003,7 +1005,7 @@ func (r *AutomationRepository) RequestReconcile(id, url string, now time.Time) e
 // ClaimRun 领取或恢复已登记的扫描，不在数据库事务中执行任何网络请求。
 func (r *AutomationRepository) ClaimRun(id, token string, now time.Time) (AutomationRun, error) {
 	res := r.db.Model(&AutomationRun{}).
-		Where("id = ? AND status IN ? AND lease_until <= ?", id, []string{"queued", "scanning"}, now.UnixMilli()).
+		Where("id = ? AND status IN ? AND lease_until <= ? AND scan_retry_count = 0", id, []string{"queued", "scanning"}, now.UnixMilli()).
 		Where("((execute = ? AND scheduled = ?) OR EXISTS (?))", false, false, automationPluginEnabledQuery(r.db)).
 		Updates(map[string]any{"status": "scanning", "lease_token": token, "lease_until": now.Add(15 * time.Minute).UnixMilli()})
 	if res.Error != nil {
@@ -1035,7 +1037,7 @@ func (r *AutomationRepository) FreezeRunSnapshot(run AutomationRun, snapshot str
 
 // FinishRunLeased 只有当前扫描工作者能保存候选与扫描结论。
 func (r *AutomationRepository) FinishRunLeased(run AutomationRun, status, message, candidates string, selected int, now time.Time) error {
-	res := r.db.Model(&AutomationRun{}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning").Updates(map[string]any{"status": status, "message": message, "candidates_json": candidates, "selected": selected, "finished_at": now.UnixMilli(), "lease_token": "", "lease_until": 0})
+	res := r.db.Model(&AutomationRun{}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning").Updates(map[string]any{"status": status, "message": message, "candidates_json": candidates, "selected": selected, "finished_at": now.UnixMilli(), "lease_token": "", "lease_until": 0, "next_retry_at": 0, "scan_retry_count": 0})
 	if res.Error != nil {
 		return res.Error
 	}
@@ -1061,10 +1063,19 @@ func (r *AutomationRepository) PauseRunLeased(run AutomationRun, selected int) e
 }
 
 // ReserveForRun 将扫描租约围栏与配额预留包含在同一事务，过期扫描不会产生新任务。
-func (r *AutomationRepository) ReserveForRun(task *AutomationTask, maxCount int, maxBytes int64, runID, token string, now time.Time) error {
+func (r *AutomationRepository) ReserveForRun(task *AutomationTask, maxCount int, maxBytes int64, runID, token string, now time.Time, retrySettings string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockAutomationPlugin(tx); err != nil {
 			return err
+		}
+		if retrySettings != "" {
+			var current AutomationSettingsRecord
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&current, 1).Error; err != nil {
+				return err
+			}
+			if current.JSON != retrySettings {
+				return ErrAutomationRetrySettingsChanged
+			}
 		}
 		var run AutomationRun
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ? AND execute = ?", runID, token, now.UnixMilli(), "scanning", true).Take(&run).Error; err != nil {
@@ -1073,6 +1084,9 @@ func (r *AutomationRepository) ReserveForRun(task *AutomationTask, maxCount int,
 			}
 			return err
 		}
+		if run.Scheduled && run.Month != automationShanghaiMonth(now) {
+			return ErrAutomationFence
+		}
 		return (&AutomationRepository{db: tx}).Reserve(task, maxCount, maxBytes)
 	})
 }
@@ -1080,7 +1094,7 @@ func (r *AutomationRepository) ReserveForRun(task *AutomationTask, maxCount int,
 // PendingRuns 返回最早的未完成扫描意图，避免新历史记录饿死旧任务。
 func (r *AutomationRepository) PendingRuns() ([]AutomationRun, error) {
 	rows := []AutomationRun{}
-	err := r.db.Where("status IN ?", []string{"queued", "scanning"}).
+	err := r.db.Where("status IN ? AND scan_retry_count = 0", []string{"queued", "scanning"}).
 		Where("((execute = ? AND scheduled = ?) OR EXISTS (?))", false, false, automationPluginEnabledQuery(r.db)).
 		Order("created_at ASC").Limit(10).Find(&rows).Error
 	return rows, err

@@ -74,8 +74,12 @@ func ProfileFrom(value any) (Profile, error) {
 }
 
 // Scan 从 RSS 或列表扫描候选，并逐一读取详情、查重证据与完整种子元数据。
+// 某些读取暂时失败时，同时返回已核验的候选和错误，由调用方在下载历史核对后决定是否重试。
 func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie, targetCookie, rss string, settings policy.Settings, excludedIDs ...map[string]bool) ([]policy.Candidate, error) {
 	base, zmpt := zmptListing(source)
+	failures := &scanReadFailures{}
+	ctx = context.WithValue(ctx, scanReadFailuresKey{}, failures)
+	hasEligible := false
 	// 默认保持 50 条详情请求的上限，较大的月度配置允许读取更多筛选后的条目。
 	detailLimit := 50
 	if zmpt {
@@ -118,7 +122,9 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 				rows = append(rows, c)
 				continue
 			}
-			rows = append(rows, policy.Evaluate(c, settings))
+			c = policy.Evaluate(c, settings)
+			hasEligible = hasEligible || c.Eligible
+			rows = append(rows, c)
 		}
 	}
 	if zmpt {
@@ -126,6 +132,10 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 			reportScanProgress(ctx, ScanProgress{Stage: "listing", Page: page + 1, Completed: inspected})
 			doc, err := s.readListing(ctx, zmptListingURL(base, settings, page), sourceCookie)
 			if err != nil {
+				var temporary *TemporaryReadError
+				if hasEligible && errors.As(err, &temporary) {
+					break
+				}
 				return nil, err
 			}
 			entries := zmptListingEntries(doc, source)
@@ -149,11 +159,14 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if !hasEligible && failures.first != nil {
+		return nil, failures.first
+	}
 	for i := range rows {
 		rows[i].DetailURL = candidateDetailURL(source, rows[i].ID)
 	}
 	policy.Rank(rows, settings)
-	return rows, nil
+	return rows, failures.first
 }
 
 // Inspect 读取详情中的明确权限、做种数和完整 torrent。未知结构保持拒绝。
@@ -351,6 +364,28 @@ func sameOrigin(base, ref string) (string, error) {
 	}
 	return u.String(), nil
 }
+
+// ReadTransportFailureMessage 也是旧版本记录的读取失败原因，供升级后识别可恢复的批次。
+const ReadTransportFailureMessage = "站点读取失败，请检查凭据和网络保护设置"
+
+// TemporaryReadError 表示只读站点请求可按退避重试，不含原始地址或凭据。
+type TemporaryReadError struct{ message string }
+
+func (e *TemporaryReadError) Error() string { return e.message }
+
+type scanReadFailuresKey struct{}
+type scanReadFailures struct{ first error }
+
+// temporaryReadError 记录本次扫描中可能被逐条查重隐藏的临时错误，仍保留已核验的合格候选。
+func temporaryReadError(ctx context.Context, message string) error {
+	err := &TemporaryReadError{message: message}
+	if failures, ok := ctx.Value(scanReadFailuresKey{}).(*scanReadFailures); ok && failures.first == nil {
+		failures.first = err
+	}
+	return err
+}
+
+// get 限制读取体积并拒绝跨站或不匹配的重定向，只为可恢复的读取错误标记重试。
 func (s *Scanner) get(ctx context.Context, target, cookie string, limit int64, acceptURL ...func(*url.URL) bool) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -362,29 +397,47 @@ func (s *Scanner) get(ctx context.Context, target, cookie string, limit int64, a
 	req.Header.Set("Cookie", cookie)
 	req.Header.Set("User-Agent", "PTNexus-Automation/1.0")
 	client := *s.Client
+	redirectRejected := false
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
+			redirectRejected = true
 			return errors.New("站点重定向过多")
 		}
 		if req.URL.Scheme != via[0].URL.Scheme || !strings.EqualFold(req.URL.Host, via[0].URL.Host) || req.URL.User != nil || req.URL.Fragment != "" {
+			redirectRejected = true
 			return errors.New("拒绝跨站重定向")
 		}
 		if len(acceptURL) > 0 && !acceptURL[0](req.URL) {
+			redirectRejected = true
 			return errors.New("拒绝跳转到其他源站资源")
 		}
 		return nil
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errors.New("站点读取失败，请检查凭据和网络保护设置")
+		if redirectRejected {
+			return nil, errors.New("站点重定向未通过安全校验")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, temporaryReadError(ctx, ReadTransportFailureMessage)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("站点返回状态 %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		message := fmt.Sprintf("站点返回状态 %d", resp.StatusCode)
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests ||
+			(resp.StatusCode >= 500 && resp.StatusCode <= 599) {
+			return nil, temporaryReadError(ctx, message)
+		}
+		return nil, errors.New(message)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || int64(len(data)) > limit {
-		return nil, errors.New("站点响应超出限制或读取失败")
+	if err != nil {
+		return nil, temporaryReadError(ctx, "站点响应读取失败")
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("站点响应超出限制")
 	}
 	return data, nil
 }

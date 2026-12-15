@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pt-nexus/server/internal/config"
@@ -34,7 +33,8 @@ type AutomationService struct {
 	downloaderHook func(string) (automationDownloader, error)
 	mu             sync.Mutex
 	start          sync.Once
-	previewStarted atomic.Int64
+	previewMu      sync.Mutex
+	previewJob     *automationPreviewJob
 }
 type automationSnapshot struct {
 	Settings        policy.Settings                 `json:"settings"`
@@ -210,11 +210,23 @@ func (s *AutomationService) scan(ctx context.Context, v policy.Settings, task ta
 	}
 	ctx = observeAutomationScan(ctx, task)
 	rows, err := s.scanner.Scan(ctx, sp, tp, sourceCookie, targetCookie, rss, v, excludedIDs...)
-	if err == nil {
-		s.excludePreviouslyDownloaded(ctx, source.ID, rows, v, task)
-		err = ctx.Err()
+	var temporary *acquireautomation.TemporaryReadError
+	if err != nil && (len(rows) == 0 || !errors.As(err, &temporary)) {
+		return nil, snapshot, err
 	}
-	return rows, snapshot, err
+	s.excludePreviouslyDownloaded(ctx, source.ID, rows, v, task)
+	if ctx.Err() != nil {
+		return nil, snapshot, ctx.Err()
+	}
+	if err != nil {
+		for _, candidate := range rows {
+			if candidate.Eligible {
+				return rows, snapshot, nil
+			}
+		}
+		return nil, snapshot, err
+	}
+	return rows, snapshot, nil
 }
 
 // excludePreviouslyDownloaded 只读核对合格候选的自动化账本与已配置下载器。

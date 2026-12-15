@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -50,6 +51,30 @@ func (d Downloader) AutomationDownloadOptions(ctx context.Context, includeCatego
 	}
 	sort.Slice(result.Categories, func(i, j int) bool { return result.Categories[i].Name < result.Categories[j].Name })
 	return result, nil
+}
+
+// AutomationTargetTags 返回可按逗号分隔保存的 qB 标签，排除内部临时归属标记。
+func (d Downloader) AutomationTargetTags(ctx context.Context) ([]string, error) {
+	c, err := d.automationQBContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer c.client.CloseIdleConnections()
+	tags, err := automationSourceTags(c)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		name := strings.TrimSpace(tag)
+		if name == "" || strings.Contains(name, ",") || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
+			strings.HasPrefix(name, "starpt-auto-") || strings.HasPrefix(name, "starpt-tjupt-trial-") {
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names), nil
 }
 
 // TjuptFeedCategories 只读取 qB 已有分类名称，不访问偏好设置或修改下载器。

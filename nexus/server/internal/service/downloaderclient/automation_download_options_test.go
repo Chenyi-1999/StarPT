@@ -108,3 +108,37 @@ func TestQBCategorySavePathKeepsRemotePathStyle(t *testing.T) {
 		}
 	}
 }
+
+// TestAutomationTargetTags 核对空列表、损坏响应、重复及内部标签，且只准发起读请求。
+func TestAutomationTargetTags(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want []string
+	}{
+		{`["北洋园"," 电影 ","电影","a,b","starpt-auto-abc","starpt-tjupt-trial-abc",""]`, []string{"北洋园", "电影"}},
+		{"[]", []string{}},
+		{"null", nil},
+		{"{}", nil},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer fixture-key" {
+				t.Errorf("unexpected method or authentication")
+			}
+			switch r.URL.Path {
+			case "/api/v2/app/version":
+				fmt.Fprint(w, "v5.3.1")
+			case "/api/v2/torrents/tags":
+				fmt.Fprint(w, tc.body)
+			default:
+				t.Errorf("unexpected path %s", r.URL.Path)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		d := Downloader{Type: "qbittorrent", Host: server.URL, APIKey: "fixture-key"}
+		got, err := d.AutomationTargetTags(context.Background())
+		server.Close()
+		if (err != nil) != (tc.want == nil) || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("got %v and %v for %s", got, err, tc.body)
+		}
+	}
+}

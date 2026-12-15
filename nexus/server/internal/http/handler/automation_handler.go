@@ -72,14 +72,14 @@ func (h *AutomationHandler) UpdateSettings(c *gin.Context) {
 	c.JSON(status, result)
 }
 
-// LatestPreview 返回最近成功的候选快照，避免代理保存管理员响应。
+// LatestPreview 返回后台任务和最近成功的候选快照，避免代理保存管理员响应。
 func (h *AutomationHandler) LatestPreview(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	result, status := h.service.LatestWebPreview(c.Request.Context())
 	c.JSON(status, result)
 }
 
-// Preview 保存网页候选快照，不产生下载、队列或配额副作用。
+// Preview 接收后台预览请求，不等待站点响应或登记下载任务。
 func (h *AutomationHandler) Preview(c *gin.Context) {
 	body, ok := automationBody(c)
 	if !ok {

@@ -1,7 +1,6 @@
 package migrationflow
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -32,9 +31,8 @@ func TestAutomationMultiTargetPreview(t *testing.T) {
 		}
 		return transport.RoundTrip(req)
 	})
-	result, status := s.WebPreview(context.Background(), map[string]any{"target_sites": []string{"novahd", "13city"}})
-	if status != 200 {
-		t.Fatalf("multi-target preview failed: %d %+v", status, result)
+	if job := startAndWaitWebPreview(t, s, map[string]any{"target_sites": []string{"novahd", "13city"}}); job.Status != "succeeded" {
+		t.Fatalf("multi-target preview failed: %+v", job)
 	}
 	rows := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate)
 	if len(rows) != 1 || !rows[0].Eligible || len(rows[0].Targets) != 2 ||

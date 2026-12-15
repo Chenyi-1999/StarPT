@@ -165,7 +165,7 @@ func TestAutomationSourcePathPausesWhenDisabled(t *testing.T) {
 	}}
 	s.downloaderHook = func(string) (automationDownloader, error) { return d, nil }
 	siteCalls := automationFakePages(t, s)
-	s.scanRun(ctx, leased)
+	s.scanRun(ctx, leased, "")
 
 	if err := db.First(&run, "id = ?", leased.ID).Error; err != nil {
 		t.Fatal(err)

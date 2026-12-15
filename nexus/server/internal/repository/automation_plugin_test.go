@@ -41,7 +41,7 @@ func TestAutomationPluginStopsLeasesAndPreservesPreparedWork(t *testing.T) {
 		t.Fatalf("disabled worker could enqueue: %v", err)
 	}
 	reservation := automationTestTask("new-reservation")
-	if err := r.ReserveForRun(&reservation, 10, 0, run.ID, claimedRun.LeaseToken, now); !errors.Is(err, ErrAutomationPluginDisabled) {
+	if err := r.ReserveForRun(&reservation, 10, 0, run.ID, claimedRun.LeaseToken, now, ""); !errors.Is(err, ErrAutomationPluginDisabled) {
 		t.Fatalf("disabled scanner could reserve: %v", err)
 	}
 	if err := r.PauseRunLeased(claimedRun, 0); err != nil {

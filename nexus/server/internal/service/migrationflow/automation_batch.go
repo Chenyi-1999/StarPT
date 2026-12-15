@@ -43,7 +43,7 @@ func (s *AutomationService) processAutomationBatches(ctx context.Context, curren
 		if len(tasks) > 0 {
 			s.prepareDownloadedBatch(ctx, tasks)
 		}
-		if current.Enabled {
+		if current.Enabled && (!run.Scheduled || current.ScheduleEnabled) {
 			opened, _ := s.repo.ResumeBatchRun(run, s.now(), time.Duration(interval)*time.Second)
 			requeued = requeued || opened
 		}

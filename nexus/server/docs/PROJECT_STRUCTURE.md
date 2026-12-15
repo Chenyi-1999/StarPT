@@ -197,6 +197,7 @@
 | `internal/service/migrationflow/maintenance_media_seed.go` | 核对所选记录的缺项与视频归属，独立采集和保存 |
 | `internal/service/migrationflow/automation_media_source.go` | 自动转种按 qB 哈希与清单核对完整视频，选择本地挂载或 HTTPS 媒体领单 |
 | `internal/service/migrationflow/automation_preview.go` | 扫描候选并生成不含凭据的网页预览快照 |
+| `internal/service/migrationflow/automation_preview_job.go` | 接受网页后台预览并提供轮询状态，成功后保存展示快照 |
 | `internal/service/migrationflow/bdinfo_status.go` | BDInfo 状态/列表查询入口 |
 | `internal/service/migrationflow/bdinfo_callbacks.go` | BDInfo 回调接入入口 |
 | `internal/service/migrationflow/bdinfo_task_ops.go` | BDInfo 任务启动/重启/清理 |
