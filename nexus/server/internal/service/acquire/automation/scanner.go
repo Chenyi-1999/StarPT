@@ -100,15 +100,22 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 			if len(excludedIDs) > 0 && excludedIDs[0][entry.id] {
 				continue
 			}
-			if zmpt && (!entry.flags.official || entry.flags.restricted || entry.flags.episode || entry.flags.downloaded) {
+			var reasons []string
+			if zmpt {
+				reasons = entry.flags.zmptListingRejections()
+			}
+			if len(reasons) > 0 {
 				if listedSkips < 50 {
 					seeders := -1
 					if entry.seedersKnown {
 						seeders = entry.seeders
 					}
-					c := policy.Candidate{ID: entry.id, Title: entry.title, Seeders: seeders, Leechers: -1}
+					c := policy.Candidate{
+						ID: entry.id, Title: entry.title, Seeders: seeders, Leechers: -1,
+						Reasons: reasons, Eligible: false,
+					}
 					applySourceEvidence(&c, entry.flags)
-					rows = append(rows, policy.Evaluate(c, settings))
+					rows = append(rows, c)
 					listedSkips++
 				}
 				continue

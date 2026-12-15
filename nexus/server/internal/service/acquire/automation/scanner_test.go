@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,8 +120,9 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 				rows.WriteString(zmptTestRowWithSeeders("1", "Pinned-ZmWeb", `<div>官方</div>`, "9"))
 				rows.WriteString(zmptTestRow("2", "Restricted", official+zmptTestTag("禁转")))
 				rows.WriteString(zmptTestRow("3", "Single Episode", official+zmptTestTag("分集")))
-				rows.WriteString(zmptTestRow("4", "Previously downloaded and removed from client", official+zmptTestBar("inactivity 100%")))
-				for n := 10; n < 65; n++ {
+				rows.WriteString(zmptTestRowWithSeeders("11229", "Previously downloaded and removed from client", official+zmptTestBar("inactivity 100%"), "12"))
+				rows.WriteString(zmptTestRow("10", "Previous download with restrictions", zmptTestTag("禁转")+zmptTestTag("分集")+zmptTestBar("seeding 100%")))
+				for n := 11; n < 65; n++ {
 					rows.WriteString(zmptTestRow(fmt.Sprint(n), "Previous download", official+zmptTestBar("seeding 100%")))
 				}
 			case "1":
@@ -151,8 +153,29 @@ func TestZmptOfficialListingBoundsPagingAndEarlyExclusions(t *testing.T) {
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
-	if byID["1"].Official || byID["1"].Eligible || !byID["2"].RestrictionsKnown || byID["2"].Allowed || !byID["3"].Episode || !byID["4"].PreviouslyDownloaded || !byID["10"].PreviouslyDownloaded || byID["502"].Eligible || !byID["503"].Duplicate || byID["503"].Eligible {
+	if byID["1"].Official || byID["1"].Eligible || !byID["2"].RestrictionsKnown || byID["2"].Allowed || !byID["3"].Episode || !byID["11229"].PreviouslyDownloaded || !byID["10"].PreviouslyDownloaded || byID["502"].Eligible || !byID["503"].Duplicate || byID["503"].Eligible {
 		t.Fatalf("ineligible rows bypassed: %+v", byID)
+	}
+	for id, want := range map[string][]string{
+		"1":     {"未确认源站官种"},
+		"2":     {"源站禁止或限制转载"},
+		"3":     {"源站标记为分集"},
+		"11229": {"源种子已下载或正在下载"},
+		"10":    {"未确认源站官种", "源站禁止或限制转载", "源站标记为分集", "源种子已下载或正在下载"},
+	} {
+		candidate := byID[id]
+		if candidate.Eligible || candidate.SourceCategory != "" || candidate.InfoHash != "" ||
+			candidate.Size != 0 || len(candidate.Torrent) != 0 || candidate.DuplicateKnown ||
+			!slices.Equal(candidate.Reasons, want) {
+			t.Fatalf("list-only candidate %s contains unverified details or wrong exclusion reasons: %+v", id, candidate)
+		}
+	}
+	if downloaded := byID["11229"]; downloaded.RestrictionsKnown || downloaded.Allowed ||
+		!downloaded.Official || downloaded.Seeders != 12 {
+		t.Fatalf("incorrect list evidence for downloaded row #11229: %+v", downloaded)
+	}
+	if candidate := byID["500"]; candidate.SourceCategory != "category.movie" || len(candidate.Reasons) != 0 {
+		t.Fatalf("eligible candidate did not retain the verified details: %+v", candidate)
 	}
 	if byID["2"].DetailURL != "https://zmpt.cc/details.php?id=2" || byID["500"].DetailURL != "https://zmpt.cc/details.php?id=500" {
 		t.Fatalf("source detail link missing for a listed or inspected result: %q / %q", byID["2"].DetailURL, byID["500"].DetailURL)

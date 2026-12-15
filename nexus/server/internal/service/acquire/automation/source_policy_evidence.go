@@ -18,6 +18,24 @@ type sourcePolicyEvidence struct {
 
 var zmptAccountProgress = regexp.MustCompile(`(?i)^(?:seeding|leeching|inactivity)\s+([0-9]{1,3}(?:\.[0-9]+)?)%$`)
 
+// zmptListingRejections 仅报告织梦列表足以排除候选的证据。
+func (evidence sourcePolicyEvidence) zmptListingRejections() []string {
+	var reasons []string
+	if !evidence.official {
+		reasons = append(reasons, "未确认源站官种")
+	}
+	if evidence.restricted {
+		reasons = append(reasons, "源站禁止或限制转载")
+	}
+	if evidence.episode {
+		reasons = append(reasons, "源站标记为分集")
+	}
+	if evidence.downloaded {
+		reasons = append(reasons, "源种子已下载或正在下载")
+	}
+	return reasons
+}
+
 // applySourceEvidence 吸收列表和详情的肯定证据，任何禁转证据都优先于允许结果。
 func applySourceEvidence(c *policy.Candidate, evidence sourcePolicyEvidence) {
 	c.Official = c.Official || evidence.official

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,56 @@ func TestWebAutomationPreviewDisablesLegacyEligibleRowsWithoutCategory(t *testin
 	stored, err := s.repo.LatestPreview()
 	if err != nil || stored.JSON != payload {
 		t.Fatalf("preview read wrote to the underlying snapshot: %+v %v", stored, err)
+	}
+}
+
+// TestWebAutomationPreviewCleansLegacyZmptListingExclusion 验证只修正列表提前排除的旧版理由，不写回快照。
+func TestWebAutomationPreviewCleansLegacyZmptListingExclusion(t *testing.T) {
+	s, _ := automationFixture(t)
+	payload := `{"settings":{"source_site":"zmpt"},"candidates":[
+		{"id":"11229","eligible":false,"size":0,"leechers":-1,"previously_downloaded":true,
+		 "reasons":["无法确认源站影视分类","禁转检查未知","源种子已下载或正在下载"],
+		 "targets":[
+			{"site":"novahd","eligible":false,"reasons":["无法确认源站影视分类","禁转检查未知","源种子已下载或正在下载"]},
+			{"site":"other","eligible":false,"pending":true,"reasons":["禁转检查未知","目标站检查失败"]}
+		 ]},
+		{"id":"31","eligible":false,"size":0,"leechers":-1,"episode":true,
+		 "reasons":["无法确认源站影视分类","未确认源站官种","源站禁止或限制转载","源站标记为分集"]},
+		{"id":"32","eligible":false,"size":0,"leechers":2,"episode":true,
+		 "reasons":["无法确认源站影视分类","禁转检查未知","源站标记为分集"]},
+		{"id":"33","eligible":false,"size":0,"leechers":-1,
+		 "reasons":["无法确认源站影视分类","禁转检查未知"]},
+		{"id":"34","eligible":true,"size":0,"leechers":-1,
+		 "reasons":["源种子已下载或正在下载"],"targets":[{"site":"novahd","eligible":true}]}
+	]}`
+	if saved, err := s.repo.SavePreview(1, s.now().UnixMilli(), payload); err != nil || !saved {
+		t.Fatalf("could not seed historical preview: saved=%v, err=%v", saved, err)
+	}
+	rows := getWebPreviewFixture(t, s)["candidates"].([]automationPreviewCandidate)
+	wantReasons := [][]string{
+		{"源种子已下载或正在下载"},
+		{"未确认源站官种", "源站禁止或限制转载", "源站标记为分集"},
+		{"无法确认源站影视分类", "禁转检查未知", "源站标记为分集"},
+		{"无法确认源站影视分类", "禁转检查未知"},
+		{"源种子已下载或正在下载", "无法确认源站影视分类，请重新获取候选"},
+	}
+	if len(rows) != len(wantReasons) {
+		t.Fatalf("unexpected candidates: %+v", rows)
+	}
+	for i, row := range rows {
+		if row.Eligible || !slices.Equal(row.Reasons, wantReasons[i]) {
+			t.Errorf("candidate %s changed eligibility or reasons unexpectedly: %+v", row.ID, row)
+		}
+	}
+	checks := rows[0].Targets
+	if len(checks) != 2 || checks[0].Eligible || !slices.Equal(checks[0].Reasons, wantReasons[0]) ||
+		checks[1].Eligible || !checks[1].Pending || !slices.Equal(checks[1].Reasons, []string{"禁转检查未知", "目标站检查失败"}) ||
+		rows[4].Targets[0].Eligible {
+		t.Fatalf("unexpected per-target checks: %+v, %+v", checks, rows[4].Targets)
+	}
+	stored, err := s.repo.LatestPreview()
+	if err != nil || stored == nil || stored.JSON != payload {
+		t.Fatalf("preview read changed the underlying snapshot: %+v, %v", stored, err)
 	}
 }
 

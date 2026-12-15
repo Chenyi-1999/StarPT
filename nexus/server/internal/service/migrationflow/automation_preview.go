@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 
 	"github.com/pt-nexus/server/internal/repository"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
@@ -69,7 +70,7 @@ func (s *AutomationService) Preview(ctx context.Context, body map[string]any) (m
 	return map[string]any{"success": true, "candidates": rows, "settings": v, "source_digest": snapshot.Source.Digest, "target_digest": snapshot.targetDigest()}, 200
 }
 
-// decodeWebPreview 读取展示快照并拒绝旧版未核对分类的可选候选。
+// decodeWebPreview 兼容旧版展示理由，并拒绝未核对分类的可选候选。
 func decodeWebPreview(row *repository.AutomationPreviewRecord) (map[string]any, error) {
 	if row == nil {
 		return nil, nil
@@ -87,6 +88,10 @@ func decodeWebPreview(row *repository.AutomationPreviewRecord) (map[string]any, 
 			for j := range candidate.Targets {
 				candidate.Targets[j].Eligible = false
 			}
+			continue
+		}
+		if snapshot.Settings.SourceSite == "zmpt" {
+			cleanLegacyZmptListingExclusion(candidate)
 		}
 	}
 	preview := map[string]any{
@@ -99,6 +104,42 @@ func decodeWebPreview(row *repository.AutomationPreviewRecord) (map[string]any, 
 		preview["target_digest"] = snapshot.TargetDigest
 	}
 	return preview, nil
+}
+
+// cleanLegacyZmptListingExclusion 移除旧扫描在列表提前排除时生成的未检查提示，只处理解码后的副本。
+func cleanLegacyZmptListingExclusion(candidate *automationPreviewCandidate) {
+	if candidate.Eligible || candidate.Size != 0 || candidate.SourceCategory != "" || candidate.Leechers != -1 ||
+		candidate.DuplicateKnown || candidate.Duplicate {
+		return
+	}
+	reasons, excluded := legacyZmptListingReasons(candidate.Reasons)
+	if !excluded {
+		return
+	}
+	candidate.Reasons = reasons
+	for i := range candidate.Targets {
+		target := &candidate.Targets[i]
+		if !target.Eligible && !target.Pending && !target.Duplicate {
+			target.Reasons, _ = legacyZmptListingReasons(target.Reasons)
+		}
+	}
+}
+
+// legacyZmptListingReasons 在保留明确排除证据的前提下，移除未实际执行的分类和禁转检查提示。
+func legacyZmptListingReasons(reasons []string) ([]string, bool) {
+	if !slices.ContainsFunc(reasons, func(reason string) bool {
+		switch reason {
+		case "未确认源站官种", "源站禁止或限制转载", "源站标记为分集", "源种子已下载或正在下载":
+			return true
+		default:
+			return false
+		}
+	}) {
+		return reasons, false
+	}
+	return slices.DeleteFunc(reasons, func(reason string) bool {
+		return reason == policy.FilmTVRejection("") || reason == "禁转检查未知"
+	}), true
 }
 
 // previewSettings 在接受任务前合并和校验请求配置，只读取已保存设置。
