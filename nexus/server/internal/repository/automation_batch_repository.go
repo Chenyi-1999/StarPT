@@ -39,7 +39,8 @@ func (r *AutomationRepository) HandoffInterruptedBatches(now time.Time) error {
 		Where("(?) > selected AND EXISTS (?)", registered, automationPluginEnabledQuery(r.db)).
 		Updates(map[string]any{
 			"status": "batch_active", "message": "继续处理已预留的本批任务", "selected": registered,
-			"lease_token": "", "lease_until": 0, "scan_retry_count": 0, "next_retry_at": 0,
+			// 保留重试标记，半批结算后仍须按当前站点和下载器核验续扫资格。
+			"lease_token": "", "lease_until": 0, "next_retry_at": 0,
 		}).Error
 }
 

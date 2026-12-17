@@ -215,6 +215,23 @@ func assertMonthlyQuotaBatchHandoff(t *testing.T, status string) {
 	if err != nil || len(runs) != 1 || runs[0].Status != "batch_active" || runs[0].Selected != 1 || runs[0].LeaseToken != "" || *calls != 0 {
 		t.Fatalf("batch handoff %#v, calls %d, err %v", runs, *calls, err)
 	}
+	if status == "changed downloader" {
+		// 半批结束后的第一次候选读取也必须重新匹配当前规则。
+		if err := db.Model(&task).Update("state", "failed").Error; err != nil {
+			t.Fatal(err)
+		}
+		if requeued, err := s.repo.ResumeBatchRun(runs[0], now, 0); err != nil || !requeued {
+			t.Fatalf("handoff not complete: %v %v", requeued, err)
+		}
+		s.scanTick(ctx)
+		if *calls != 0 {
+			t.Fatalf("scanned via replaced downloader: %d", *calls)
+		}
+		var n int64
+		if err := db.Model(&repository.AutomationTask{}).Count(&n).Error; err != nil || n != 1 {
+			t.Fatalf("unexpected reservations: %d %v", n, err)
+		}
+	}
 }
 
 // TestMonthlyQuotaLegacyBeforeFirstTick 覆盖首次运行前占位已经释放及不应重新打开的计划。
