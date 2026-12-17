@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 
+	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 	"github.com/pt-nexus/server/internal/service/processing/siteprofile"
 )
@@ -97,10 +98,14 @@ type automationTargetScan struct {
 	ExcludedIDs map[string]bool
 }
 
-// scanAutomationTargets 保持单站路径不变；每个多站目标分别检查，任何未知结果都不能为该站授权。
-func (s *AutomationService) scanAutomationTargets(ctx context.Context, snapshot automationSnapshot, task taskObservation, excludedIDs map[string]map[string]bool) ([]policy.Candidate, error) {
+// scanAutomationTargets 各目标复用同一选中集合，并独立核对各站的候选和排除记录。
+func (s *AutomationService) scanAutomationTargets(ctx context.Context, snapshot automationSnapshot, task taskObservation, excludedIDs map[string]map[string]bool, selectedIDs ...string) ([]policy.Candidate, error) {
+	selected := make(map[string]bool, len(selectedIDs))
+	for _, id := range selectedIDs {
+		selected[id] = true
+	}
 	if len(snapshot.OtherTargets) == 0 {
-		rows, _, err := s.scan(ctx, snapshot.Settings, task, excludedIDs[snapshot.Target.ID])
+		rows, _, err := s.scan(ctx, snapshot.Settings, task, acquireautomation.ScanOptions{SelectedIDs: selected, ExcludedIDs: excludedIDs[snapshot.Target.ID]})
 		return rows, err
 	}
 	results := make([]automationTargetScan, 0, len(snapshot.OtherTargets)+1)
@@ -111,7 +116,7 @@ func (s *AutomationService) scanAutomationTargets(ctx context.Context, snapshot 
 			return nil, err
 		}
 		local := snapshot.forTarget(target)
-		rows, resolved, err := s.scan(ctx, local.Settings, task, excludedIDs[target.ID])
+		rows, resolved, err := s.scan(ctx, local.Settings, task, acquireautomation.ScanOptions{SelectedIDs: selected, ExcludedIDs: excludedIDs[target.ID]})
 		if err == nil && (resolved.Source.Digest != local.Source.Digest || resolved.Target.Digest != local.Target.Digest) {
 			return nil, errors.New("站点声明已改变，请重新预览")
 		}

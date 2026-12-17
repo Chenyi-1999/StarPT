@@ -3,6 +3,7 @@ package migrationflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
@@ -10,6 +11,18 @@ import (
 	acquireautomation "github.com/pt-nexus/server/internal/service/acquire/automation"
 	"github.com/pt-nexus/server/internal/service/processing/siteprofile"
 )
+
+// ConfirmUnpublished 只结案管理员已核对的未知回执，后续名额由原月度计划统一处理。
+func (s *AutomationService) ConfirmUnpublished(ctx context.Context, id string, updatedAt int64) (map[string]any, int) {
+	err := s.repo.WithContext(ctx).ConfirmUnpublished(id, updatedAt, s.now())
+	if errors.Is(err, repository.ErrAutomationFence) {
+		return automationError(errors.New("任务已变化或已有目标站证据，请刷新后核对"), 409)
+	}
+	if err != nil {
+		return automationError(errors.New("保存人工核对结果失败"), 500)
+	}
+	return map[string]any{"success": true, "message": "已确认未发布，原任务不会重传"}, 200
+}
 
 // presentAutomationTaskViews 为工作台任务添加已校验的源站详情地址。
 // 站点配置按站点 ID 缓存；常见的冻结快照路径不会产生额外数据库读取。

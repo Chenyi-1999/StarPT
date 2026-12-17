@@ -974,7 +974,7 @@ func (s *MigrateService) executePublishQueueTask(cfg publishQueueConfig, taskRec
 			}
 			return
 		}
-		safe, err := s.automationPublishOutcome(taskRecord, result, status)
+		safe, err := s.automationPublishOutcome(taskRecord, result, status, uploadFence)
 		if err != nil {
 			logx.Errorf(publishQueueLogModule, "自动发布证据保存失败，保持尝试标记 id=%d", taskID)
 			return

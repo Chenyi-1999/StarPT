@@ -33,6 +33,7 @@ func (h *AutomationHandler) RegisterRoutes(g *gin.RouterGroup) {
 	g.POST("/tasks/:id/cancel", h.Cancel)
 	g.POST("/tasks/:id/retry", h.Retry)
 	g.POST("/tasks/:id/reconcile", h.Reconcile)
+	g.POST("/tasks/:id/confirm-unpublished", h.ConfirmUnpublished)
 }
 func automationBody(c *gin.Context) (map[string]any, bool) {
 	body := map[string]any{}
@@ -102,6 +103,11 @@ func (h *AutomationHandler) Run(c *gin.Context) {
 
 // ListRuns 返回持久扫描记录。
 func (h *AutomationHandler) ListRuns(c *gin.Context) {
+	if c.Query("summary") == "1" {
+		result, status := h.service.RunSummary(c.Request.Context())
+		c.JSON(status, result)
+		return
+	}
 	result, status := h.service.ListRuns()
 	c.JSON(status, result)
 }
@@ -160,6 +166,21 @@ func (h *AutomationHandler) Cancel(c *gin.Context) {
 // Retry 只恢复尚未尝试上传的失败任务。
 func (h *AutomationHandler) Retry(c *gin.Context) {
 	result, status := h.service.RetryContext(c.Request.Context(), c.Param("id"))
+	c.JSON(status, result)
+}
+
+// ConfirmUnpublished 要求网页管理员显式确认所查看的未知回执，不能用空请求结束核对。
+func (h *AutomationHandler) ConfirmUnpublished(c *gin.Context) {
+	body, ok := automationBody(c)
+	if !ok {
+		return
+	}
+	stamp, _ := body["updated_at"].(float64)
+	if body["confirmed"] != true || stamp <= 0 || float64(int64(stamp)) != stamp {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请先核对目标站发布记录并确认任务版本"})
+		return
+	}
+	result, status := h.service.ConfirmUnpublished(c.Request.Context(), c.Param("id"), int64(stamp))
 	c.JSON(status, result)
 }
 

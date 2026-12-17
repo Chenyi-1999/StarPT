@@ -12,6 +12,9 @@ import (
 
 // processRuns 将持久扫描意图在事务外执行；每个候选预留都匹配扫描租约与执行授权。
 func (s *AutomationService) processRuns(ctx context.Context, current policy.Settings) {
+	if err := s.repo.WithContext(ctx).HandoffInterruptedBatches(s.now()); err != nil {
+		return
+	}
 	if policy.Due(s.now(), current) {
 		s.processMonthlyScanRetry(ctx)
 	}
@@ -80,6 +83,20 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		_ = s.repo.FinishRunLeased(run, "completed", "本月计划已结束", run.CandidatesJSON, run.Selected, s.now())
 		return
 	}
+	// 已预留的半批必须先交接；没有空位时不再启动耗时的站点读取。
+	if run.Scheduled && run.Execute {
+		quota, err := s.repo.Quota(run.Month)
+		if err != nil {
+			return
+		}
+		if status, message := monthlyQuotaState(quota, snapshot.Route.Settings.MonthlyLimit); status != "" {
+			if prior > 0 {
+				status, message = "batch_active", "本批已预留，继续处理本批任务"
+			}
+			_ = s.repo.FinishRunLeased(run, status, message, run.CandidatesJSON, run.Selected+prior, s.now())
+			return
+		}
+	}
 	observed := s.migrate.observeTask("candidate_scan", "执行自动化候选扫描", automationPluginRoute)
 	defer observed.finish(false, "候选扫描未完成", "")
 	if run.Execute {
@@ -95,7 +112,7 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 			return
 		}
 	}
-	rows, err := s.scanAutomationTargets(ctx, snapshot.Route, observed, excludedIDs)
+	rows, err := s.scanAutomationTargets(ctx, snapshot.Route, observed, excludedIDs, snapshot.SelectedIDs...)
 	if run.Execute && errors.Is(s.requirePluginEnabled(ctx), repository.ErrAutomationPluginDisabled) {
 		_ = s.repo.PauseRunLeased(run, run.Selected)
 		observed.finish(false, "自动转种插件已停用，扫描等待恢复", "")
@@ -158,7 +175,10 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 					return
 				}
 				if errors.Is(err, repository.ErrAutomationQuota) {
-					message = "扫描结束，本月发布名额已满或已预留"
+					message = "本月已无可用名额，请查看发布与待处理记录"
+					if run.Scheduled {
+						state = repository.AutomationRunWaitingQuota
+					}
 					break
 				}
 				if errors.Is(err, repository.ErrAutomationDuplicate) {
@@ -196,6 +216,13 @@ func (s *AutomationService) scanRun(ctx context.Context, run repository.Automati
 		if batch && count > 0 {
 			state = "batch_active"
 			message = "本批候选已预留，等待下载完成"
+		} else if run.Scheduled && count > 0 && state == "completed" {
+			// 最后一条恰好用完名额时，循环不会再遇到下一次预留失败。
+			if quota, err := s.repo.Quota(run.Month); err == nil {
+				if status, text := monthlyQuotaState(quota, snapshot.Route.Settings.MonthlyLimit); status != "" {
+					state, message = status, text
+				}
+			}
 		}
 	}
 	raw, _ := json.Marshal(rows)

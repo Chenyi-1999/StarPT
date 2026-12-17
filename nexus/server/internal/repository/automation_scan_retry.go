@@ -10,10 +10,23 @@ import (
 // ErrAutomationRetrySettingsChanged 表示重试读取期间规则已更新，调用方须重新读取当前规则。
 var ErrAutomationRetrySettingsChanged = errors.New("扫描期间规则已改变")
 
-// MonthlyScanForRetry 查找当月唯一可恢复的定时扫描。旧版本只恢复已知的站点读取错误。
+const (
+	// AutomationRunWaitingQuota 等待占位任务结算，期间不读取站点，也不重新提交旧任务。
+	AutomationRunWaitingQuota = "waiting_quota"
+	legacyQuotaMessage        = "扫描结束，本月发布名额已满或已预留"
+)
+
+// HasMonthlyRun 用唯一调度键判断是否需要创建当月计划，避免每轮重复写入。
+func (r *AutomationRepository) HasMonthlyRun(month string) (bool, error) {
+	var total int64
+	err := r.db.Model(&AutomationRun{}).Where("schedule_key = ?", "monthly:"+month).Count(&total).Error
+	return total > 0, err
+}
+
+// MonthlyScanForRetry 查找当月可继续的扫描，兼容旧版混用的满额和临时占位提示。
 func (r *AutomationRepository) MonthlyScanForRetry(now time.Time, legacyMessage string) (*AutomationRun, error) {
 	var run AutomationRun
-	err := monthlyScanRetryScope(r.db, now, legacyMessage).Take(&run).Error
+	err := monthlyScanRetryScope(r.db, now, legacyMessage).Omit("candidates_json").Take(&run).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -26,9 +39,33 @@ func monthlyScanRetryScope(db *gorm.DB, now time.Time, legacyMessage string) *go
 	return db.Model(&AutomationRun{}).
 		Where("schedule_key = ? AND month = ? AND scheduled = ? AND execute = ? AND explicit = ? AND lease_until <= ?",
 			"monthly:"+month, month, true, true, false, now.UnixMilli()).
-		Where("((status = ? AND ((scan_retry_count > 0 AND next_retry_at <= ?) OR (scan_retry_count = 0 AND message = ?))) OR (status IN ? AND scan_retry_count > 0))",
-			"failed", now.UnixMilli(), legacyMessage, []string{"queued", "scanning"}).
+		Where(`(status = ? OR (status = ? AND message = ?)
+			OR (status = ? AND ((scan_retry_count > 0 AND next_retry_at <= ?) OR (scan_retry_count = 0 AND message = ?)))
+			OR (status IN ? AND scan_retry_count > 0))`,
+			AutomationRunWaitingQuota, "completed", legacyQuotaMessage, "failed", now.UnixMilli(), legacyMessage, []string{"queued", "scanning"}).
 		Where("EXISTS (?)", automationPluginEnabledQuery(db))
+}
+
+// SetMonthlyQuotaState 只更新空闲中的原月度计划。仅在等待或确认满额时写入。
+func (r *AutomationRepository) SetMonthlyQuotaState(run AutomationRun, status, message, settings string, now time.Time) error {
+	if status != AutomationRunWaitingQuota && status != "completed" {
+		return ErrAutomationFence
+	}
+	current := r.db.Model(&AutomationSettingsRecord{}).Select("id").Where("id = 1 AND json = ?", settings)
+	month := automationShanghaiMonth(now)
+	res := r.db.Model(&AutomationRun{}).
+		Where("id = ? AND schedule_key = ? AND status = ? AND message = ? AND lease_until <= ?", run.ID, "monthly:"+month, run.Status, run.Message, now.UnixMilli()).
+		Where("EXISTS (?) AND EXISTS (?)", current, automationPluginEnabledQuery(r.db)).
+		Updates(map[string]any{"status": status, "message": message, "finished_at": automationRunFinishedAt(status, now), "next_retry_at": 0, "scan_retry_count": 0})
+	return res.Error
+}
+
+// automationRunFinishedAt 区分等待名额和已结束，防止等待期间出现完成时间。
+func automationRunFinishedAt(status string, now time.Time) int64 {
+	if status == AutomationRunWaitingQuota {
+		return 0
+	}
+	return now.UnixMilli()
 }
 
 // ClaimMonthlyScanRetry 为同一台账行续发扫描租约，同时验证准备重试时读取的规则仍是当前版本。

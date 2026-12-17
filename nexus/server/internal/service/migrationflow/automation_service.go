@@ -32,6 +32,7 @@ type AutomationService struct {
 	now            func() time.Time
 	downloaderHook func(string) (automationDownloader, error)
 	mu             sync.Mutex
+	scanMu         sync.Mutex
 	start          sync.Once
 	previewMu      sync.Mutex
 	previewJob     *automationPreviewJob
@@ -182,7 +183,9 @@ func (s *AutomationService) resolveContext(ctx context.Context, v policy.Setting
 	}
 	return source, target, nil
 }
-func (s *AutomationService) scan(ctx context.Context, v policy.Settings, task taskObservation, excludedIDs ...map[string]bool) ([]policy.Candidate, automationSnapshot, error) {
+
+// scan 读取当前目标的候选证据，并对合格候选只读核对下载记录。
+func (s *AutomationService) scan(ctx context.Context, v policy.Settings, task taskObservation, options acquireautomation.ScanOptions) ([]policy.Candidate, automationSnapshot, error) {
 	source, target, err := s.resolveContext(ctx, v)
 	if err != nil {
 		return nil, automationSnapshot{}, err
@@ -209,7 +212,7 @@ func (s *AutomationService) scan(ctx context.Context, v policy.Settings, task ta
 		return nil, snapshot, errors.New("源站订阅配置不可用")
 	}
 	ctx = observeAutomationScan(ctx, task)
-	rows, err := s.scanner.Scan(ctx, sp, tp, sourceCookie, targetCookie, rss, v, excludedIDs...)
+	rows, err := s.scanner.Scan(ctx, sp, tp, sourceCookie, targetCookie, rss, v, options)
 	var temporary *acquireautomation.TemporaryReadError
 	if err != nil && (len(rows) == 0 || !errors.As(err, &temporary)) {
 		return nil, snapshot, err
@@ -288,8 +291,9 @@ func (s *AutomationService) excludePreviouslyDownloaded(ctx context.Context, sou
 			seen = lookup.found
 		}
 		if seen {
+			candidate.Eligible = false
 			candidate.PreviouslyDownloaded = true
-			*candidate = policy.Evaluate(*candidate, settings)
+			candidate.Reasons = policy.SourceRejection(*candidate)
 		}
 	}
 	policy.Rank(rows, settings)
@@ -378,6 +382,15 @@ func (s *AutomationService) run(ctx context.Context, body map[string]any, schedu
 	if execute || scheduled {
 		if err := s.requirePluginEnabled(ctx); err != nil {
 			return automationError(err, 409)
+		}
+	}
+	if execute && !scheduled {
+		quota, err := repo.Quota(policy.Month(s.now()))
+		if err != nil {
+			return automationError(errors.New("读取本月发布名额失败"), 500)
+		}
+		if status, _ := monthlyQuotaState(quota, v.MonthlyLimit); status != "" {
+			return automationError(repository.ErrAutomationQuota, 409)
 		}
 	}
 	if execute {
@@ -518,6 +531,20 @@ func (s *AutomationService) ListRuns() (map[string]any, int) {
 	return map[string]any{"success": true, "runs": result}, 200
 }
 
+// RunSummary 只读运行摘要及当月名额，页面轮询不解析历史候选。
+func (s *AutomationService) RunSummary(ctx context.Context) (map[string]any, int) {
+	repo := s.repo.WithContext(ctx)
+	runs, err := repo.RunSummaries()
+	if err != nil {
+		return automationError(errors.New("读取运行记录失败"), 500)
+	}
+	quota, err := repo.Quota(policy.Month(s.now()))
+	if err != nil {
+		return automationError(errors.New("读取配额失败"), 500)
+	}
+	return map[string]any{"success": true, "runs": runs, "quota": quota}, 200
+}
+
 // Cancel 取消任务但保留下载器已有文件和种子。
 func (s *AutomationService) Cancel(id string) (map[string]any, int) {
 	return s.CancelContext(context.Background(), id)
@@ -619,24 +646,40 @@ func (s *AutomationService) validateFrozenContext(ctx context.Context, snapshot 
 
 const automationPollInterval = 30 * time.Second
 
-// Start 保持低频轮询，并在持久化的续批截止时间精确唤醒。
-// 首装关闭时不会访问站点或下载器。
+// Start 扫描和任务推进各自串行运行，慢站点不占用下载、媒体及做种轮询的时间。
 func (s *AutomationService) Start() {
 	s.start.Do(func() {
+		scanWake := make(chan struct{}, 1)
+		go func() {
+			timer := time.NewTimer(automationPollInterval)
+			defer timer.Stop()
+			for {
+				select {
+				case <-timer.C:
+				case <-scanWake:
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
+				s.scanTick(ctx)
+				cancel()
+				timer.Reset(automationPollInterval)
+			}
+		}()
 		go func() {
 			timer := time.NewTimer(s.automationTickDelay(time.Time{}))
 			defer timer.Stop()
 			for range timer.C {
 				started := s.now()
 				ctx, cancel := context.WithTimeout(context.Background(), 14*time.Minute)
-				requeued := s.tick(ctx)
+				requeued := s.taskTick(ctx)
 				cancel()
 				if requeued {
-					// 下一遍直接领取刚重入队的扫描，包括没有间隔的批次。
-					timer.Reset(0)
-				} else {
-					timer.Reset(s.automationTickDelay(started))
+					// 扫描工作者忙时合并唤醒，下一轮统一读取已就绪的批次。
+					select {
+					case scanWake <- struct{}{}:
+					default:
+					}
 				}
+				timer.Reset(s.automationTickDelay(started))
 			}
 		}()
 	})
@@ -658,11 +701,31 @@ func (s *AutomationService) automationTickDelay(triedThrough time.Time) time.Dur
 
 // Tick 领取有租约的真实任务；多次调用由互斥及数据库比较交换防止重叠。
 func (s *AutomationService) Tick(ctx context.Context) {
-	s.tick(ctx)
+	s.scanTick(ctx)
+	s.taskTick(ctx)
 }
 
-// tick 返回本轮是否重新排队了已结算的批次。
-func (s *AutomationService) tick(ctx context.Context) bool {
+// scanTick 每月只登记一次计划，重启沿用原台账。手动扫描也由这个工作者串行领取。
+func (s *AutomationService) scanTick(ctx context.Context) {
+	if !s.scanMu.TryLock() {
+		return
+	}
+	defer s.scanMu.Unlock()
+	v, err := s.settings(s.repo.WithContext(ctx))
+	if err != nil {
+		return
+	}
+	if policy.Due(s.now(), v) {
+		exists, err := s.repo.WithContext(ctx).HasMonthlyRun(policy.Month(s.now()))
+		if err == nil && !exists {
+			_, _ = s.run(ctx, map[string]any{}, true)
+		}
+	}
+	s.processRuns(ctx, v)
+}
+
+// taskTick 推进已有任务，返回本轮是否重新排队了已结算的批次。
+func (s *AutomationService) taskTick(ctx context.Context) bool {
 	if !s.mu.TryLock() {
 		return false
 	}
@@ -675,10 +738,6 @@ func (s *AutomationService) tick(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	if enabled && policy.Due(s.now(), v) {
-		_, _ = s.run(ctx, map[string]any{}, true)
-	}
-	s.processRuns(ctx, v)
 	rows, err := s.repo.WorkTasks()
 	if err != nil {
 		return false

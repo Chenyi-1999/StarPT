@@ -65,7 +65,7 @@ func TestAutomationStructuredExistingResponseIsNotPublishSuccess(t *testing.T) {
 	url := target.BaseURL + "/details.php?id=22"
 	safe, err := migrate.automationPublishOutcome(queue, map[string]any{
 		"success": true, "is_existing_torrent": true, "url": url, "logs": "untrusted response",
-	}, http.StatusConflict)
+	}, http.StatusConflict, automationUploadFence{writeAuthorized: true})
 	if err != nil || safe["success"] != false || safe["is_existing_torrent"] != true || safe["url"] != url {
 		t.Fatalf("duplicate response not normalized: %v, %v", safe, err)
 	}
@@ -79,5 +79,48 @@ func TestAutomationStructuredExistingResponseIsNotPublishSuccess(t *testing.T) {
 	stored, err := service.repo.Task(task.ID)
 	if err != nil || stored.State != repository.AutomationStateAlreadyExists {
 		t.Fatalf("automatic task did not record duplicate: %+v, %v", stored, err)
+	}
+}
+
+// TestAutomationPublishPrecheckEvidence 只释放上传前在本地明确被拦截的占位。
+func TestAutomationPublishPrecheckEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		checked, sent bool
+		want          string
+		pending       int64
+	}{
+		{"local restriction", true, false, "failed", 0},
+		{"guard already allowed upload", true, true, "needs_review", 1},
+		{"lost response", false, true, "needs_review", 1},
+		{"no proof", false, false, "needs_review", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db := automationFixture(t)
+			queue := repository.PublishQueueTask{Trigger: "automation", Status: repository.PublishQueueStatusRunning}
+			if err := db.Create(&queue).Error; err != nil {
+				t.Fatal(err)
+			}
+			item := repository.AutomationTask{ID: "outcome", Month: "2026-12", State: "publishing", PublishAttempted: true, QueueID: &queue.ID}
+			if err := db.Create(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+			result := map[string]any{"success": false, "pre_check": tc.checked, "logs": "private content"}
+			m := &MigrateService{automation: s}
+			safe, err := m.automationPublishOutcome(queue, result, http.StatusOK, automationUploadFence{writeAuthorized: tc.sent})
+			if err != nil || safe["success"] != false || strings.Contains(processString(safe["logs"]), "private content") {
+				t.Fatalf("result %+v %v", safe, err)
+			}
+			got, err := s.repo.Task(item.ID)
+			if err != nil || got.State != tc.want || !got.PublishAttempted {
+				t.Fatalf("task %+v %v", got, err)
+			}
+			if _, code := s.Retry(item.ID); code != 409 {
+				t.Fatal("allowed re-upload")
+			}
+			if q, err := s.repo.Quota(item.Month); err != nil || q.Published != 0 || q.Pending != tc.pending {
+				t.Fatalf("usage %+v %v", q, err)
+			}
+		})
 	}
 }

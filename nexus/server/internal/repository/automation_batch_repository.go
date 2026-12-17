@@ -30,6 +30,19 @@ func (r *AutomationRepository) BatchExcludedSourceIDs(source, target, month stri
 	return excluded, nil
 }
 
+// HandoffInterruptedBatches 只交接失去扫描租约前已入账的半批。月份和规则变更不能让它们困在等待批次。
+func (r *AutomationRepository) HandoffInterruptedBatches(now time.Time) error {
+	registered := r.db.Model(&AutomationTask{}).Select("COUNT(*)").
+		Where("run_id = automation_runs.id AND month = automation_runs.month AND batch_check = ? AND COALESCE(source_task_id, '') = ''", true)
+	return r.db.Model(&AutomationRun{}).
+		Where("status IN ? AND scheduled = ? AND execute = ? AND scan_retry_count > 0 AND lease_until <= ?", []string{"scanning", "queued"}, true, true, now.UnixMilli()).
+		Where("(?) > selected AND EXISTS (?)", registered, automationPluginEnabledQuery(r.db)).
+		Updates(map[string]any{
+			"status": "batch_active", "message": "继续处理已预留的本批任务", "selected": registered,
+			"lease_token": "", "lease_until": 0, "scan_retry_count": 0, "next_retry_at": 0,
+		}).Error
+}
+
 // BatchRuns 返回正在下载、准备或发布的已登记扫描。
 func (r *AutomationRepository) BatchRuns() ([]AutomationRun, error) {
 	rows := []AutomationRun{}

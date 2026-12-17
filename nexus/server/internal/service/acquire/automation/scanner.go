@@ -73,9 +73,19 @@ func ProfileFrom(value any) (Profile, error) {
 	return p, err
 }
 
-// Scan 从 RSS 或列表扫描候选，并逐一读取详情、查重证据与完整种子元数据。
+// ScanOptions 将候选限制在选中标识内，并排除已处理标识；空的选中集合表示扫描全部候选。
+type ScanOptions struct {
+	SelectedIDs map[string]bool
+	ExcludedIDs map[string]bool
+}
+
+// Scan 从 RSS 或列表扫描候选，读取详情与完整种子验证查重和资格，仅在结果中保留元数据。
 // 某些读取暂时失败时，同时返回已核验的候选和错误，由调用方在下载历史核对后决定是否重试。
-func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie, targetCookie, rss string, settings policy.Settings, excludedIDs ...map[string]bool) ([]policy.Candidate, error) {
+func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie, targetCookie, rss string, settings policy.Settings, options ...ScanOptions) ([]policy.Candidate, error) {
+	var scope ScanOptions
+	if len(options) > 0 {
+		scope = options[0]
+	}
 	base, zmpt := zmptListing(source)
 	failures := &scanReadFailures{}
 	ctx = context.WithValue(ctx, scanReadFailuresKey{}, failures)
@@ -88,16 +98,28 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 	seen := map[string]bool{}
 	rows := []policy.Candidate{}
 	inspected, listedSkips := 0, 0
+	remaining := len(scope.SelectedIDs)
+	selectedOnly := remaining > 0
+	// 已找到的选中项不再驱动翻页，即使它在列表中已被排除。
+	canContinue := func() bool {
+		return inspected < detailLimit && (!selectedOnly || remaining > 0)
+	}
 	consume := func(entries []sourceListingEntry) {
 		for _, entry := range entries {
-			if ctx.Err() != nil || inspected >= detailLimit {
+			if ctx.Err() != nil || !canContinue() {
 				break
 			}
 			if seen[entry.id] {
 				continue
 			}
 			seen[entry.id] = true
-			if len(excludedIDs) > 0 && excludedIDs[0][entry.id] {
+			if selectedOnly {
+				if !scope.SelectedIDs[entry.id] {
+					continue
+				}
+				remaining--
+			}
+			if scope.ExcludedIDs[entry.id] {
 				continue
 			}
 			var reasons []string
@@ -126,16 +148,17 @@ func (s *Scanner) Scan(ctx context.Context, source, target Profile, sourceCookie
 			reportScanProgress(ctx, ScanProgress{Stage: "detail", Completed: inspected})
 			if err != nil {
 				c.Reasons = []string{"详情或查重读取失败"}
-				rows = append(rows, c)
-				continue
+			} else {
+				c = policy.Evaluate(c, settings)
+				hasEligible = hasEligible || c.Eligible
 			}
-			c = policy.Evaluate(c, settings)
-			hasEligible = hasEligible || c.Eligible
+			// 预留只使用已验证的元数据，正式下载前会重新获取完整种子。
+			c.Torrent = nil
 			rows = append(rows, c)
 		}
 	}
 	if zmpt {
-		for page := 0; page < zmptListingPageLimit && inspected < detailLimit; page++ {
+		for page := 0; page < zmptListingPageLimit && canContinue(); page++ {
 			reportScanProgress(ctx, ScanProgress{Stage: "listing", Page: page + 1, Completed: inspected})
 			doc, err := s.readListing(ctx, zmptListingURL(base, settings, page), sourceCookie)
 			if err != nil {

@@ -32,13 +32,23 @@
           <dd>{{ quota.pending ?? '—' }}</dd>
         </div>
       </dl>
-      <div v-if="nextBatch && pluginEnabled" class="cooldown-banner">
+      <div
+        v-if="pluginEnabled && rulesActive && (waitingQuotaRun || nextBatch)"
+        class="cooldown-banner"
+      >
         <Timer aria-hidden="true" />
         <div>
-          <strong>{{ batchCountdown(nextBatch) }}</strong>
-          <span>下批预计 {{ formatPreviewTime(nextBatch) }}</span>
+          <strong>{{ waitingQuotaRun ? '等待名额' : batchCountdown(nextBatch ?? 0) }}</strong>
+          <span>
+            {{
+              waitingQuotaRun?.message ||
+              (nextBatch ? `下批预计 ${formatPreviewTime(nextBatch)}` : '月度名额已占用')
+            }}
+          </span>
         </div>
-        <button class="quiet-link" type="button" @click="showRunRecords">查看运行记录</button>
+        <button class="quiet-link" type="button" @click="openQuotaStatus">
+          {{ waitingQuotaRun && reviewTasks.length ? '查看待核对' : '查看运行记录' }}
+        </button>
       </div>
     </div>
     <div class="workflow-tabs" role="tablist" aria-label="自动转种操作区">
@@ -499,7 +509,7 @@
               controls="automation-records"
               @toggle="recordsExpanded = !recordsExpanded"
             />
-            <el-button size="small" :loading="refreshingRecords" @click="refreshRecords"
+            <el-button size="small" :loading="refreshingRecords" @click="refreshRecords()"
               >刷新记录</el-button
             >
           </div>
@@ -695,6 +705,14 @@
                         提交核对链接
                       </el-button>
                       <el-button
+                        v-if="task.can_confirm_unpublished === true"
+                        :loading="confirmingUnpublishedTaskID === task.id"
+                        type="warning"
+                        @click="confirmUnpublished(task)"
+                      >
+                        确认未发布
+                      </el-button>
+                      <el-button
                         v-if="task.can_delete"
                         :loading="deletingTaskID === task.id"
                         class="review-delete"
@@ -785,6 +803,8 @@ type AutomationTask = {
   publish_attempted?: boolean
   can_delete?: boolean
   result_url?: string
+  can_confirm_unpublished?: boolean
+  updated_at: number
 }
 type StatusBadge = {
   label: string
@@ -797,6 +817,8 @@ type AutomationRun = {
   created_at?: number
   next_batch_at?: number
   next_retry_at?: number
+  month?: string
+  scheduled?: boolean
 }
 const safeDetailUrl = (value?: string): string => {
   if (!value) return ''
@@ -867,6 +889,7 @@ const runBadges: Record<string, StatusBadge> = {
   completed: { label: '已完成', type: 'success' },
   paused: { label: '已暂停', type: 'warning' },
   failed: { label: '失败', type: 'danger' },
+  waiting_quota: { label: '等待名额', type: 'warning' },
 }
 const runStatus = (run: AutomationRun): StatusBadge => {
   if (run.status === 'failed' && run.next_retry_at) return { label: '等待重试', type: 'warning' }
@@ -875,6 +898,7 @@ const runStatus = (run: AutomationRun): StatusBadge => {
     : (runBadges[run.status] ?? { label: run.status || '未知', type: 'info' })
 }
 const deletingTaskID = ref('')
+const confirmingUnpublishedTaskID = ref('')
 const deleteLabel = (task: AutomationTask) => (task.state === 'deleting' ? '核对删除' : '删除')
 const canRetry = (task: AutomationTask) =>
   !task.publish_attempted && (task.state === 'waiting_target' || task.state === 'failed')
@@ -1086,6 +1110,15 @@ const nextBatch = computed(() =>
     return earliest === null ? timestamp : Math.min(earliest, timestamp)
   }, null),
 )
+const waitingQuotaRun = computed(() => {
+  const month = String(quota.value.month ?? '')
+  if (!/^\d{4}-\d{2}$/.test(month)) return null
+  return (
+    runs.value.find(
+      (run) => run.scheduled === true && run.month === month && run.status === 'waiting_quota',
+    ) ?? null
+  )
+})
 const batchCountdown = (timestamp: number) => {
   const seconds = Math.ceil((timestamp - now.value) / 1000)
   if (seconds <= 0) return '等待下批开始'
@@ -1368,6 +1401,18 @@ const showRunRecords = () => {
   selectSection('records')
   recordTab.value = 'runs'
 }
+const openQuotaStatus = async () => {
+  if (waitingQuotaRun.value) await loadReviewTasks()
+  if (waitingQuotaRun.value && reviewTasks.value.length) {
+    showReviewTab('')
+    void revealReview('')
+  } else {
+    showRunRecords()
+    void scrollToPanel('automation-records-panel')
+  }
+}
+const readRunSummary = () =>
+  axios.get('/api/automation/runs', { params: { summary: 1 }, timeout: 15_000 })
 const load = async () => {
   loading.value = true
   error.value = ''
@@ -1376,7 +1421,7 @@ const load = async () => {
     const [s, t, r, p, d] = await Promise.all([
       axios.get('/api/automation/settings'),
       axios.get('/api/automation/tasks'),
-      axios.get('/api/automation/runs'),
+      readRunSummary(),
       axios.get('/api/site-profiles'),
       axios.get('/api/settings'),
     ])
@@ -1421,15 +1466,12 @@ const load = async () => {
     loading.value = false
   }
 }
-const refreshRecords = async () => {
+const refreshRecords = async (refreshReview = false) => {
   refreshingRecords.value = true
   try {
-    const [t, r] = await Promise.all([
-      axios.get('/api/automation/tasks'),
-      axios.get('/api/automation/runs'),
-    ])
+    const [t, r] = await Promise.all([axios.get('/api/automation/tasks'), readRunSummary()])
     tasks.value = t.data.tasks || []
-    await loadReviewTasks()
+    await loadReviewTasks(refreshReview)
     runs.value = r.data.runs || []
     quota.value = t.data.quota || quota.value
     void restorePreview()
@@ -1455,11 +1497,14 @@ const pollRuns = async () => {
     return
   runPolling = true
   const previous = runs.value
+  const waiting = waitingQuotaRun.value?.id
   try {
-    const response = await axios.get('/api/automation/runs')
+    const response = await readRunSummary()
     if (runs.value === previous && Array.isArray(response.data?.runs)) {
       runs.value = response.data.runs
+      quota.value = response.data.quota ?? quota.value
       now.value = Date.now()
+      if (waiting !== waitingQuotaRun.value?.id) await loadReviewTasks()
     }
   } catch {
     // Keep the most recent records on incidental polling errors.
@@ -1467,12 +1512,13 @@ const pollRuns = async () => {
     runPolling = false
   }
 }
-const loadReviewTasks = () => {
-  if (reviewRequest) return reviewRequest
+const loadReviewTasks = (force = false): Promise<void> => {
+  if (reviewRequest && !force) return reviewRequest
+  if (reviewRequest && force) return reviewRequest.then(() => loadReviewTasks())
   reviewLoading.value = true
   reviewError.value = ''
   reviewRequest = axios
-    .get('/api/automation/tasks', { params: { review: 1 } })
+    .get('/api/automation/tasks', { params: { review: 1 }, timeout: 15_000 })
     .then((response) => {
       if (!Array.isArray(response.data?.tasks)) throw new Error('待核对任务格式无效')
       reviewTasks.value = response.data.tasks
@@ -1728,6 +1774,42 @@ const reconcile = async (task: AutomationTask) => {
           ? e.response?.data?.message || e.response?.data?.error || e.message
           : '对账失败',
       )
+  }
+}
+const confirmUnpublished = async (task: AutomationTask) => {
+  if (task.can_confirm_unpublished !== true || confirmingUnpublishedTaskID.value) return
+  confirmingUnpublishedTaskID.value = task.id
+  try {
+    const target = siteName(task.target)
+    try {
+      await ElMessageBox.confirm(
+        `请先在 ${target} 的本人发布记录中核对「${task.title || task.id}」。确认未发布后，原任务会保留且不会重传。名额释放后，月度计划可能自动选择其他资源。`,
+        '确认未发布？',
+        {
+          confirmButtonText: '确认未发布',
+          cancelButtonText: '返回核对',
+          autofocus: false,
+          type: 'warning',
+        },
+      )
+    } catch {
+      return
+    }
+    await axios.post(`/api/automation/tasks/${encodeURIComponent(task.id)}/confirm-unpublished`, {
+      confirmed: true,
+      updated_at: task.updated_at,
+    })
+    ElMessage.success('已确认未发布，原任务保留且不会重传')
+    await refreshRecords(true)
+  } catch (e) {
+    ElMessage.error(
+      axios.isAxiosError(e)
+        ? e.response?.data?.message || e.response?.data?.error || e.message
+        : '确认未发布失败',
+    )
+    await refreshRecords(true)
+  } finally {
+    confirmingUnpublishedTaskID.value = ''
   }
 }
 watch(

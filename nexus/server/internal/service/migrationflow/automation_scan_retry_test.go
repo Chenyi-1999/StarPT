@@ -118,7 +118,7 @@ func TestMonthlyScanRetryResumesLegacyRun(t *testing.T) {
 	s.processRuns(ctx, settings)
 	var runs []repository.AutomationRun
 	if err := db.Find(&runs).Error; err != nil || len(runs) != 1 || runs[0].ID != failed.ID ||
-		runs[0].Status != "completed" || runs[0].Selected != 2 || runs[0].NextRetryAt != 0 {
+		runs[0].Status != repository.AutomationRunWaitingQuota || runs[0].Selected != 2 || runs[0].NextRetryAt != 0 {
 		t.Fatalf("monthly run not resumed in place: %+v, %v", runs, err)
 	}
 	var reserved repository.AutomationTask

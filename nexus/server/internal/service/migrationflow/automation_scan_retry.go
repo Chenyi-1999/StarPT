@@ -13,6 +13,17 @@ import (
 	policy "github.com/pt-nexus/server/internal/service/processing/automation"
 )
 
+// monthlyQuotaState 成功数达到上限才完成，尚无空位时等原任务结算。
+func monthlyQuotaState(q repository.AutomationQuota, limit int) (string, string) {
+	if q.Published >= int64(limit) {
+		return "completed", "本月发布数已达到上限"
+	}
+	if q.Published+q.Pending >= int64(limit) {
+		return repository.AutomationRunWaitingQuota, "剩余名额已被待处理任务占用，释放后自动续扫"
+	}
+	return "", ""
+}
+
 // processMonthlyScanRetry 重领原月度运行，只为同一源站、目标站和下载器使用最新规则。
 func (s *AutomationService) processMonthlyScanRetry(ctx context.Context) {
 	now := s.now()
@@ -30,6 +41,21 @@ func (s *AutomationService) processMonthlyScanRetry(ctx context.Context) {
 	if err != nil || run == nil {
 		return
 	}
+	quota, err := repo.Quota(run.Month)
+	if err != nil {
+		return
+	}
+	state, message := monthlyQuotaState(quota, current.MonthlyLimit)
+	// 扫描中断或停用后重排的记录可能已预留半批，须先经 scanRun 交接。
+	if state != "" && (run.Status == repository.AutomationRunWaitingQuota || run.Status == "completed") {
+		if state != run.Status || message != run.Message {
+			if err := repo.SetMonthlyQuotaState(*run, state, message, raw, now); err != nil {
+				logx.Warnf("自动转种", "更新月度计划名额状态失败 month=%s", run.Month)
+			}
+		}
+		return
+	}
+	// 查询只包含旧版明确因名额占满而停止的当月记录，释放早于首轮轮询时也能恢复。
 	var previous automationRunSnapshot
 	if json.Unmarshal([]byte(run.Snapshot), &previous) != nil || len(previous.SelectedIDs) > 0 {
 		return
@@ -41,10 +67,6 @@ func (s *AutomationService) processMonthlyScanRetry(ctx context.Context) {
 		return
 	}
 	if _, err := s.downloader(current.DownloaderID); err != nil {
-		return
-	}
-	quota, err := repo.Quota(run.Month)
-	if err != nil || quota.Published+quota.Pending >= int64(current.MonthlyLimit) {
 		return
 	}
 	// 保留已验证站点及来源，重新解析本次扫描的目录和分类，只影响新建的任务。

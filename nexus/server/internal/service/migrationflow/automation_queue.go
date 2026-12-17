@@ -224,10 +224,12 @@ func (s *MigrateService) prepareAutomationQueue(queue repository.PublishQueueTas
 }
 
 // automationPublishOutcome 持久化规范化的上传回执，供原生发布日志使用。不会自动重试上传。
-func (s *MigrateService) automationPublishOutcome(queue repository.PublishQueueTask, result map[string]any, status int) (map[string]any, error) {
+func (s *MigrateService) automationPublishOutcome(queue repository.PublishQueueTask, result map[string]any, status int, fence automationUploadFence) (map[string]any, error) {
 	if s.automation == nil {
 		return nil, errors.New("自动化服务未初始化")
 	}
+	// 仅信任本地发布器的提前返回。只要曾经放行过上传，未知结果一律保留占位。
+	blocked := !fence.writeAuthorized && result["pre_check"] == true && result["success"] == false && processString(result["url"]) == ""
 	result = s.automationSafeResult(queue, result)
 	state := "needs_review"
 	url := processString(result["url"])
@@ -237,6 +239,10 @@ func (s *MigrateService) automationPublishOutcome(queue repository.PublishQueueT
 	case existing:
 		state = repository.AutomationStateAlreadyExists
 		result["message"] = "目标站返回已有对应种子"
+	case blocked:
+		state = "precheck_failed"
+		result["message"] = "发布前检查未通过，未向目标站提交"
+		result["pre_check"] = true
 	case success && status >= 200 && status < 300 && url != "":
 		state = "published"
 		result["message"] = "已发布，等待核验目标做种"

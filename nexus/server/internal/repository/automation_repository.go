@@ -400,11 +400,32 @@ func (r *AutomationRepository) DownloadingTasks(limit int) ([]AutomationTaskProg
 	return rows, total, err
 }
 
+// 只允许核对已尝试、队列已停且没有发布或做种凭证的记录。列表和写入共用判据。
+const automationUnconfirmedPublish = `state = 'needs_review' AND publish_attempted = ?
+ AND COALESCE(publish_confirmed_at, 0) = 0 AND COALESCE(result_url, '') = ''
+ AND COALESCE(target_hash, '') = '' AND COALESCE(target_torrent_path, '') = ''
+ AND EXISTS (SELECT 1 FROM publish_queue_tasks q WHERE q.id = automation_tasks.queue_id
+ AND q.publish_trigger = 'automation' AND q.status = 'failed')`
+
+// ConfirmUnpublished 按管理员刚核对的版本关闭本次发布。保留尝试标记与原始回执，禁止重新提交。
+func (r *AutomationRepository) ConfirmUnpublished(id string, updatedAt int64, now time.Time) error {
+	res := r.db.Model(&AutomationTask{}).Where(automationUnconfirmedPublish, true).
+		Where("id = ? AND updated_at = ? AND lease_until <= ?", id, updatedAt, now.UnixMilli()).
+		Updates(map[string]any{"state": "failed", "message": "人工确认未发布，保留原下载，不再提交", "updated_at": now.UnixMilli()})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrAutomationFence
+	}
+	return nil
+}
+
 // ReviewTasks 返回需要人工核对的任务，包含提交核对或安全重试所需的公开字段。
 func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 	rows := []AutomationReviewTask{}
 	err := r.db.Model(&AutomationTask{}).
-		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, duplicate_cleanup_attempted, snapshot").
+		Select(automationProgressColumns+", publish_attempted, publish_confirmed_at, target_hash, result_url, source_id, info_hash, download_attempted, duplicate_cleanup_attempted, snapshot, ("+automationUnconfirmedPublish+") AS can_confirm_unpublished", true).
 		Where("state IN ? OR (state = ? AND (message LIKE ? OR message LIKE ?))",
 			[]string{"needs_review", AutomationStateWaitingTarget, AutomationStateMediaReview}, AutomationStateWaitingMedia,
 			"已有人工截图待确认%", "%请在原生资料页%确认截图%").
@@ -415,6 +436,7 @@ func (r *AutomationRepository) ReviewTasks() ([]AutomationReviewTask, error) {
 // AutomationReviewTask 包含待核对界面跳转所需的资料位置，原始快照保留在服务端。
 type AutomationReviewTask struct {
 	AutomationTaskProgress    `gorm:"embedded"`
+	CanConfirmUnpublished     bool   `json:"can_confirm_unpublished,omitempty"`
 	SourceID                  string `json:"-"`
 	SourceHash                string `json:"-" gorm:"column:info_hash"`
 	TargetHash                string `json:"-"`
@@ -457,6 +479,11 @@ func (r *AutomationRepository) Runs() ([]AutomationRun, error) {
 	rows := []AutomationRun{}
 	err := r.db.Order("created_at DESC").Limit(100).Find(&rows).Error
 	return rows, err
+}
+
+// RunSummaries 为管理页轮询跳过冻结配置和历史候选正文，完整记录仍由 Runs 提供。
+func (r *AutomationRepository) RunSummaries() ([]AutomationRun, error) {
+	return (&AutomationRepository{db: r.db.Omit("snapshot", "candidates_json")}).Runs()
 }
 
 // Quota 返回月份下载统计、已发布数量和在途占用，空账本视为零。
@@ -817,6 +844,8 @@ func (r *AutomationRepository) PublishOutcome(queueID int64, state, url, result 
 		return r.finishPublishQueue(queueID, true, state, PublishQueueStatusSuccess, "已发布，等待核验目标做种", url, result, now)
 	case AutomationStateAlreadyExists:
 		return r.finishPublishQueue(queueID, true, state, PublishQueueStatusExists, "目标站返回已有对应种子", url, result, now)
+	case "precheck_failed":
+		return r.finishPublishQueue(queueID, true, "failed", PublishQueueStatusFailed, "发布前检查未通过，未向目标站提交", "", result, now)
 	case "needs_review":
 		return r.finishPublishQueue(queueID, true, state, PublishQueueStatusFailed, "发布结果待核对，禁止重复提交", url, result, now)
 	default:
@@ -1037,7 +1066,7 @@ func (r *AutomationRepository) FreezeRunSnapshot(run AutomationRun, snapshot str
 
 // FinishRunLeased 只有当前扫描工作者能保存候选与扫描结论。
 func (r *AutomationRepository) FinishRunLeased(run AutomationRun, status, message, candidates string, selected int, now time.Time) error {
-	res := r.db.Model(&AutomationRun{}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning").Updates(map[string]any{"status": status, "message": message, "candidates_json": candidates, "selected": selected, "finished_at": now.UnixMilli(), "lease_token": "", "lease_until": 0, "next_retry_at": 0, "scan_retry_count": 0})
+	res := r.db.Model(&AutomationRun{}).Where("id = ? AND lease_token = ? AND lease_until > ? AND status = ?", run.ID, run.LeaseToken, now.UnixMilli(), "scanning").Updates(map[string]any{"status": status, "message": message, "candidates_json": candidates, "selected": selected, "finished_at": automationRunFinishedAt(status, now), "lease_token": "", "lease_until": 0, "next_retry_at": 0, "scan_retry_count": 0})
 	if res.Error != nil {
 		return res.Error
 	}
