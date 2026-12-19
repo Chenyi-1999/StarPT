@@ -46,14 +46,18 @@ type TjuptFeedTask struct {
 
 // TjuptFeedCleanupObservation 保存低速采样与相隔缓存期的站点确认。
 type TjuptFeedCleanupObservation struct {
-	Scope       string `gorm:"size:64;not null;default:''"`
-	RunAt       int64  `gorm:"not null;default:0"`
-	SampledAt   int64  `gorm:"not null;default:0"`
-	Uploaded    int64  `gorm:"not null;default:0"`
-	LowSince    int64  `gorm:"not null;default:0"`
-	CheckedAt   int64  `gorm:"not null;default:0"`
-	ConfirmedAt int64  `gorm:"not null;default:0"`
-	RecordID    int64  `gorm:"not null;default:0"`
+	Scope             string `gorm:"size:64;not null;default:''"`
+	RunAt             int64  `gorm:"not null;default:0"`
+	SampledAt         int64  `gorm:"not null;default:0"`
+	Uploaded          int64  `gorm:"not null;default:0"`
+	LowSince          int64  `gorm:"not null;default:0"`
+	CheckedAt         int64  `gorm:"not null;default:0"`
+	ConfirmedAt       int64  `gorm:"not null;default:0"`
+	RecordID          int64  `gorm:"not null;default:0"`
+	CancelCode        int    `gorm:"not null;default:0"`
+	CancelCheckedAt   int64  `gorm:"not null;default:0"`
+	CancelConfirmedAt int64  `gorm:"not null;default:0"`
+	CancelRecordID    int64  `gorm:"not null;default:0"`
 }
 
 const (
@@ -332,6 +336,8 @@ func (r *TjuptFeedRepository) UpdateTask(ctx context.Context, lease string, now 
 				"cleanup_sampled_at": task.Cleanup.SampledAt, "cleanup_uploaded": task.Cleanup.Uploaded,
 				"cleanup_low_since": task.Cleanup.LowSince, "cleanup_checked_at": task.Cleanup.CheckedAt,
 				"cleanup_confirmed_at": task.Cleanup.ConfirmedAt, "cleanup_record_id": task.Cleanup.RecordID,
+				"cleanup_cancel_code": task.Cleanup.CancelCode, "cleanup_cancel_confirmed_at": task.Cleanup.CancelConfirmedAt,
+				"cleanup_cancel_record_id": task.Cleanup.CancelRecordID, "cleanup_cancel_checked_at": task.Cleanup.CancelCheckedAt,
 			}).Error
 	})
 }

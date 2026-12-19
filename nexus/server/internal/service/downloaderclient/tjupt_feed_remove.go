@@ -44,8 +44,31 @@ func (d Downloader) TjuptFeedNorthYangYuanTrackers(ctx context.Context, hash str
 // RemoveTjuptFeedTorrent 只移除身份与实时状态均符合条件的一条 qB 任务，保留数据文件。
 // 写入只发送一次，仅在后续精确查询确认任务已不存在时返回成功。
 func (d Downloader) RemoveTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, uploadThresholdBytes int64) error {
+	if uploadThresholdBytes <= 0 {
+		return ErrTjuptFeedScope
+	}
+	return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, func(torrent TaggedQBTorrent) bool {
+		return torrent.TjuptFeedSeeding() &&
+			torrent.UploadBPS != nil && *torrent.UploadBPS >= 0 && *torrent.UploadBPS < uploadThresholdBytes &&
+			torrent.Uploaded != nil && *torrent.Uploaded >= 0
+	})
+}
+
+// RemoveCancelledTjuptFeedTorrent 移除正式循环已复核取消考核的任务，保留数据文件。
+// 仅接受状态码 40、41、42，删除前复查任务归属和全部 Tracker。
+func (d Downloader) RemoveCancelledTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, code int) error {
+	switch code {
+	case 40, 41, 42:
+		return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, func(TaggedQBTorrent) bool { return true })
+	default:
+		return ErrTjuptFeedScope
+	}
+}
+
+// removeTjuptFeedTorrent 核对任务归属、全部 Tracker、规则及租约后，仅发送一次移除请求。
+func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, eligible func(TaggedQBTorrent) bool) error {
 	hash, valid := normalizeTjuptFeedHash(hash)
-	if !valid || addedOn <= 0 || !validTjuptFeedMarkerOrDisplay(marker) || uploadThresholdBytes <= 0 {
+	if !valid || addedOn <= 0 || !validTjuptFeedMarkerOrDisplay(marker) {
 		return ErrTjuptFeedScope
 	}
 	client, err := d.newPluginQB()
@@ -54,7 +77,7 @@ func (d Downloader) RemoveTjuptFeedTorrent(ctx context.Context, hash string, add
 	}
 	defer client.client.CloseIdleConnections()
 
-	// 先核对全部 Tracker，再获取尽量靠近写入时刻的状态和上传速率。
+	// 先核对全部 Tracker，再在写入前读取任务归属和实时状态。
 	trackersMatch, err := client.tjuptFeedNorthYangYuanTrackers(ctx, hash)
 	if err != nil {
 		return fmt.Errorf("%w：%v", ErrTjuptFeedScope, err)
@@ -66,9 +89,7 @@ func (d Downloader) RemoveTjuptFeedTorrent(ctx context.Context, hash string, add
 	if err != nil {
 		return fmt.Errorf("%w：%v", ErrTjuptFeedScope, err)
 	}
-	if torrent == nil || !torrent.tjuptFeedOwned(addedOn, marker) || !torrent.TjuptFeedSeeding() ||
-		torrent.UploadBPS == nil || *torrent.UploadBPS < 0 || *torrent.UploadBPS >= uploadThresholdBytes ||
-		torrent.Uploaded == nil || *torrent.Uploaded < 0 ||
+	if torrent == nil || !torrent.tjuptFeedOwned(addedOn, marker) || !eligible(*torrent) ||
 		(torrent.Tracker != "" && !tjuptFeedTrackerURL(torrent.Tracker)) {
 		return ErrTjuptFeedScope
 	}

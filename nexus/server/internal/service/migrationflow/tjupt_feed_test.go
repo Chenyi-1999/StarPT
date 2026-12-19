@@ -137,6 +137,21 @@ func (d *tjuptFeedFakeQB) RemoveTjuptFeedTorrent(_ context.Context, hash string,
 		row.UploadBPS == nil || *row.UploadBPS >= threshold {
 		return downloaderclient.ErrTjuptFeedScope
 	}
+	return d.finishTjuptRemoval(hash, marker)
+}
+
+func (d *tjuptFeedFakeQB) RemoveCancelledTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, code int) error {
+	if d.beforeRemove != nil {
+		d.beforeRemove()
+	}
+	row, ok := d.rows[hash]
+	if !ok || row.AddedOn != addedOn || !tjuptHasTag(row.Tags, marker) || code < 40 || code > 42 {
+		return downloaderclient.ErrTjuptFeedScope
+	}
+	return d.finishTjuptRemoval(hash, marker)
+}
+
+func (d *tjuptFeedFakeQB) finishTjuptRemoval(hash, marker string) error {
 	if err := d.guard(); err != nil {
 		return err
 	}

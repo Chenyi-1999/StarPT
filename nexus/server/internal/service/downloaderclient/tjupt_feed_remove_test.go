@@ -20,6 +20,8 @@ func TestTjuptFeedRemoveNativeKeepsFiles(t *testing.T) {
 	goodTrackers := `[{"url":"** [DHT] **","tier":-1,"status":0},{"url":"** [PeX] **","tier":-1,"status":0},{"url":"** [LSD] **","tier":-1,"status":0},{"url":"https://tracker.tjupt.org/announce","tier":0,"status":2}]`
 	for _, tc := range []struct {
 		name     string
+		cancel   bool
+		code     int
 		marker   string
 		trackers string
 		info     string
@@ -56,6 +58,21 @@ func TestTjuptFeedRemoveNativeKeepsFiles(t *testing.T) {
 		{name: "enabled discovery", trackers: `[{"url":"** [PeX] **","tier":-1,"status":2},{"url":"https://tjupt.org/announce"}]`, wantErr: ErrTjuptFeedScope},
 		{name: "ambiguous discovery", trackers: `[{"url":"** [PeX] **","tier":-1},{"url":"https://tjupt.org/announce"}]`, wantErr: ErrTjuptFeedScope},
 		{name: "unknown tracker list", trackers: "null", wantErr: ErrTjuptFeedScope},
+		{name: "cancelled deleted paused", cancel: true, code: 40, mutate: func(row *TaggedQBTorrent) { row.State = "stoppedUP" }, wantPost: 1},
+		{name: "cancelled failed incomplete", cancel: true, code: 41, mutate: func(row *TaggedQBTorrent) {
+			row.State, row.Progress, row.UploadBPS, row.Uploaded = "downloading", &partial, nil, nil
+		}, wantPost: 1},
+		{name: "cancelled by moderator ignores speed", cancel: true, code: 42, mutate: func(row *TaggedQBTorrent) { row.UploadBPS = &threshold }, wantPost: 1},
+		{name: "uninitiated is not cancelled", cancel: true, wantErr: ErrTjuptFeedScope},
+		{name: "completed is not cancelled", cancel: true, code: 20, wantErr: ErrTjuptFeedScope},
+		{name: "redundant is not accepted", cancel: true, code: 44, wantErr: ErrTjuptFeedScope},
+		{name: "cancelled still requires correct timestamp", cancel: true, code: 40, mutate: func(row *TaggedQBTorrent) { row.AddedOn++ }, wantErr: ErrTjuptFeedScope},
+		{name: "cancelled still requires owned tag", cancel: true, code: 41, mutate: func(row *TaggedQBTorrent) { row.Tags = "starpt-tjupt" }, wantErr: ErrTjuptFeedScope},
+		{name: "cancelled still requires only site trackers", cancel: true, code: 42,
+			trackers: `[{"url":"https://tjupt.org/announce"},{"url":"https://other.test/announce"}]`, wantErr: ErrTjuptFeedScope},
+		{name: "cancelled still requires active lease", cancel: true, code: 40, guard: denied, wantErr: denied},
+		{name: "cancelled still requires exact readback", cancel: true, code: 41, result: "readded", wantPost: 1, wantErr: ErrTjuptFeedUnconfirmed},
+		{name: "cancelled still writes only once on error", cancel: true, code: 42, result: "uncertain", wantPost: 1, wantErr: ErrTjuptFeedUnconfirmed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := TaggedQBTorrent{
@@ -143,7 +160,13 @@ func TestTjuptFeedRemoveNativeKeepsFiles(t *testing.T) {
 			if marker == "" {
 				marker = tjuptMockMarker
 			}
-			err := client.RemoveTjuptFeedTorrent(context.Background(), strings.ToUpper(hash), tjuptMockAddedOn, marker, threshold)
+			normalizedInput := strings.ToUpper(hash)
+			var err error
+			if tc.cancel {
+				err = client.RemoveCancelledTjuptFeedTorrent(context.Background(), normalizedInput, tjuptMockAddedOn, marker, tc.code)
+			} else {
+				err = client.RemoveTjuptFeedTorrent(context.Background(), normalizedInput, tjuptMockAddedOn, marker, threshold)
+			}
 			if !errors.Is(err, tc.wantErr) || writes.Load() != tc.wantPost {
 				t.Fatalf("got error %v and %d writes, want %v and %d writes", err, writes.Load(), tc.wantErr, tc.wantPost)
 			}

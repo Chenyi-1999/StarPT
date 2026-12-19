@@ -37,6 +37,7 @@ type FeedSettings = {
   category: string
   save_path: string
   cleanup_enabled: boolean
+  cancel_cleanup_enabled: boolean
   upload_threshold_kib: number
   low_speed_minutes: number
   add_to_top_of_queue?: boolean
@@ -103,6 +104,7 @@ function editableSettings(settings: FeedSettings): FeedSettings {
     save_path: settings.save_path ?? '',
     add_to_top_of_queue: settings.add_to_top_of_queue ?? false,
     cleanup_enabled: settings.cleanup_enabled ?? false,
+    cancel_cleanup_enabled: settings.cancel_cleanup_enabled ?? false,
     upload_threshold_kib: settings.upload_threshold_kib ?? 100,
     low_speed_minutes: settings.low_speed_minutes ?? 60,
   }
@@ -253,11 +255,11 @@ async function save() {
     return
   }
   if (
-    draft.value.cleanup_enabled &&
+    (draft.value.cleanup_enabled || draft.value.cancel_cleanup_enabled) &&
     !feed.value?.hnr_configured &&
     !hnrToken.value.trim()
   ) {
-    configError.value = '启用达标后自动清理前，请先填写北洋园 API Token。'
+    configError.value = '启用自动清理前，请先填写北洋园 API Token。'
     return
   }
   if (!Number.isInteger(draft.value.upload_threshold_kib) || draft.value.upload_threshold_kib < 1) {
@@ -421,7 +423,8 @@ function progressLabel(value: number | null) {
 function remainingHnr(assessment: Assessment) {
   const { code, seeded_seconds: seeded, required_seconds: required } = assessment
   if (code === 20 || code === 21) return '0 分钟'
-  if (code != null && code >= 40 && code <= 44) return '考核已结束'
+  if (code != null && code >= 40 && code <= 42) return '考核已取消'
+  if (code === 43 || code === 44) return '考核已结束'
   if (required == null || seeded == null || required <= 0 || seeded < 0) return '暂不可计算'
   if (seeded >= required) return '0 分钟 · 待站点确认'
   const minutes = Math.ceil((required - seeded) / 60)
@@ -625,6 +628,13 @@ onUnmounted(() => {
             </div>
             <p class="help-text">
               开启后仅在北洋园 HR 两次确认达标、间隔至少 15 分钟，且上传速度连续低于阈值 {{ draft.low_speed_minutes }} 分钟后移除 qB 任务并保留文件。上传速度回到阈值时，低速计时重新开始。
+            </p>
+            <label class="setting-toggle">
+              <input v-model="draft.cancel_cleanup_enabled" type="checkbox" />
+              <span>自动清理考核已取消的任务</span>
+            </label>
+            <p class="help-text">
+              种子被删（40）、未成功下载（41）或管理员取消（42）时，间隔至少 15 分钟复查。同一条考核记录的状态码不变就移除 qB 任务，保留文件。下载进度和上传速度不限。
             </p>
           </div>
         </fieldset>

@@ -52,6 +52,8 @@
 
 北洋园插件的上传限速开关使用独立接口保存。新任务加种时从现有站点设置读取上传限速，由 `internal/service/downloaderclient` 写入该 qB 任务。用户可在 RSS 循环运行时调整开关。
 
+北洋园正式循环在 `tjupt_feed_cleanup.go` 分别判断达标低速退种和取消考核清理。两条规则共用批量 H&R 请求，但各自保存首轮确认。取消清理要求同一条记录的 40、41 或 42 状态码保持不变。下载器在 `tjupt_feed_remove.go` 复核归属、Tracker 和租约，仅移除 qB 任务。
+
 北洋园统一标签的转换由 RSS 循环持有租约时执行。已确认的任务先在投种台账登记公共标签归属，再由 `internal/service/downloaderclient/tjupt_feed_tags.go` 移除临时回执标签。旧版标签仍可用于只读 H&R 查询。
 
 外装北洋园包位于 `examples/plugins/tjupt-rss`。`internal/http/handler/plugin_tjupt.go` 将包声明的固定动作接到同一个 `TjuptFeed` 实例，并同步包启停与 RSS 循环状态。下载器操作前核对包的可用状态以及已有的运行租约。

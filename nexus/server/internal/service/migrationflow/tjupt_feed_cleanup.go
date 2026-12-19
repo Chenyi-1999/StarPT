@@ -21,35 +21,64 @@ const (
 	tjuptFeedHNRBatchSize           = 50
 )
 
+// 每个哈希只查一次站点，记录本次是否也满足原有低速规则的查询条件。
+type tjuptCleanupCheck struct {
+	repository.TjuptFeedTask
+	lowDue bool
+}
+
 type tjuptFeedCleanup struct {
-	scope           string
-	previousRunAt   int64
-	runAt           int64
-	token           string
-	lookup          func(context.Context, string, []string) (map[string]tjupt.Assessment, error)
-	uploadThreshold int64
-	lowSeconds      int64
-	sampleGap       int64
-	due             []repository.TjuptFeedTask
-	observing       int
-	removed         int
-	uncertain       int
-	lookupFailed    bool
+	lowEnabled          bool
+	cancelEnabled       bool
+	pendingCancellation int
+	scope               string
+	previousRunAt       int64
+	runAt               int64
+	token               string
+	lookup              func(context.Context, string, []string) (map[string]tjupt.Assessment, error)
+	uploadThreshold     int64
+	lowSeconds          int64
+	sampleGap           int64
+	due                 []tjuptCleanupCheck
+	observing           int
+	removed             int
+	uncertain           int
+	lookupFailed        bool
 }
 
 func (c *tjuptFeedCycle) observeCleanup(ctx context.Context, task repository.TjuptFeedTask, row *downloaderclient.TaggedQBTorrent, now int64) error {
-	observed, due := c.cleanup.sample(task.Cleanup, row, now)
-	if observed.LowSince > 0 {
-		c.cleanup.observing++
+	rules, prev := c.cleanup, task.Cleanup
+	observed := repository.TjuptFeedCleanupObservation{Scope: rules.scope, CheckedAt: prev.CheckedAt}
+	lowDue, cancelDue := false, false
+	if rules.lowEnabled {
+		observed, lowDue = rules.sample(prev, row, now)
 	}
-	if observed != task.Cleanup {
+	if rules.cancelEnabled && row != nil && (row.Tracker == "" || tjuptTracker(row.Tracker)) {
+		// 即使未下载完或没有上传速度也可复核取消记录。重启、换配置或上轮归属不符后须从头确认。
+		observed.CancelCheckedAt = prev.CancelCheckedAt
+		if prev.CancelConfirmedAt > 0 && prev.Scope == rules.scope && prev.RunAt == rules.previousRunAt {
+			observed.RunAt = rules.runAt
+			observed.CancelCode, observed.CancelRecordID, observed.CancelConfirmedAt = prev.CancelCode, prev.CancelRecordID, prev.CancelConfirmedAt
+		}
+		cancelDue = observed.CancelCheckedAt == 0 || now-observed.CancelCheckedAt >= tjuptFeedHNRIntervalSeconds
+		if observed.CancelConfirmedAt > 0 {
+			cancelDue = now-observed.CancelConfirmedAt >= tjuptFeedHNRIntervalSeconds
+		}
+	}
+	if observed.LowSince > 0 {
+		rules.observing++
+	}
+	if observed.CancelConfirmedAt > 0 {
+		rules.pendingCancellation++
+	}
+	if observed != prev {
 		task.Cleanup = observed
 		if err := c.saveTask(ctx, task); err != nil {
 			return err
 		}
 	}
-	if due {
-		c.cleanup.due = append(c.cleanup.due, task)
+	if lowDue || cancelDue {
+		rules.due = append(rules.due, tjuptCleanupCheck{TjuptFeedTask: task, lowDue: lowDue})
 	}
 	return nil
 }
@@ -91,6 +120,9 @@ func (c *tjuptFeedCycle) runCleanup(ctx context.Context, now func() time.Time) e
 	defer func() {
 		c.cleanupMessage = fmt.Sprintf("自动退种：低速观察 %d 项，已移除 %d 项，待核对 %d 项",
 			rules.observing, rules.removed, rules.uncertain)
+		if rules.cancelEnabled {
+			c.cleanupMessage += fmt.Sprintf("，考核取消待复核 %d 项", rules.pendingCancellation)
+		}
 		if rules.lookupFailed {
 			c.cleanupMessage += "，部分 H&R 查询未完成，保留相关任务"
 		}
@@ -122,35 +154,80 @@ func (c *tjuptFeedCycle) runCleanup(ctx context.Context, now func() time.Time) e
 	return nil
 }
 
-func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context, task repository.TjuptFeedTask, assessment tjupt.Assessment, checkedAt int64) error {
-	rules := c.cleanup
-	wasObserved := task.Cleanup.LowSince > 0
-	task.Cleanup.CheckedAt = checkedAt
-	if !matchesTjuptCleanupAssessment(task, assessment) {
-		task.Cleanup.ConfirmedAt, task.Cleanup.RecordID, task.Cleanup.LowSince = 0, 0, 0
-		if wasObserved {
-			rules.observing--
-		}
+// applyCleanupAssessment 按当前站点结果选择唯一的退种路径，不在两种规则间借用确认。
+func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context, check tjuptCleanupCheck, assessment tjupt.Assessment, checkedAt int64) error {
+	rules, task := c.cleanup, check.TjuptFeedTask
+	obs := &task.Cleanup
+	before := *obs
+	if before.LowSince > 0 {
+		rules.observing--
+	}
+	if before.CancelConfirmedAt > 0 {
+		rules.pendingCancellation--
+	}
+	if check.lowDue {
+		obs.CheckedAt = checkedAt
+	}
+	if rules.cancelEnabled {
+		obs.CancelCheckedAt = checkedAt
+	}
+	obs.CancelCode, obs.CancelRecordID, obs.CancelConfirmedAt = 0, 0, 0
+	obs.ConfirmedAt, obs.RecordID, obs.LowSince = 0, 0, 0
+	if requestCtx.Err() != nil || !matchesTjuptCleanupAssessment(task, assessment) {
 		return c.saveTask(ctx, task)
 	}
-	if task.Cleanup.ConfirmedAt == 0 || task.Cleanup.RecordID != assessment.RecordID {
-		task.Cleanup.ConfirmedAt, task.Cleanup.RecordID, task.Cleanup.LowSince = checkedAt, assessment.RecordID, checkedAt
-		if !wasObserved {
+	code := *assessment.Code
+	switch code {
+	case 40, 41, 42:
+		if !rules.cancelEnabled {
+			return c.saveTask(ctx, task)
+		}
+		first := before.CancelConfirmedAt
+		if before.CancelCode != code || before.CancelRecordID != assessment.RecordID || first <= 0 {
+			first = checkedAt
+		}
+		if checkedAt-first < tjuptFeedHNRIntervalSeconds {
+			obs.RunAt = rules.runAt
+			obs.CancelCode, obs.CancelRecordID, obs.CancelConfirmedAt = code, assessment.RecordID, first
+			rules.pendingCancellation++
+			return c.saveTask(ctx, task)
+		}
+	case 20, 21:
+		if !rules.lowEnabled {
+			return c.saveTask(ctx, task)
+		}
+		// 为取消规则提前发起的查询不能代替低速判定，也不能重置同一达标记录的连续计时。
+		if !check.lowDue {
+			if before.RecordID == assessment.RecordID {
+				obs.ConfirmedAt, obs.RecordID, obs.LowSince = before.ConfirmedAt, before.RecordID, before.LowSince
+				if obs.LowSince > 0 {
+					rules.observing++
+				}
+			}
+			return c.saveTask(ctx, task)
+		}
+		if before.ConfirmedAt == 0 || before.RecordID != assessment.RecordID {
+			obs.ConfirmedAt, obs.RecordID, obs.LowSince = checkedAt, assessment.RecordID, checkedAt
 			rules.observing++
+			return c.saveTask(ctx, task)
 		}
+		if before.LowSince == 0 || checkedAt-before.ConfirmedAt < tjuptFeedHNRIntervalSeconds || checkedAt-before.LowSince < rules.lowSeconds {
+			return c.saveTask(ctx, task)
+		}
+	default:
 		return c.saveTask(ctx, task)
 	}
-	if requestCtx.Err() != nil || !wasObserved || checkedAt-task.Cleanup.ConfirmedAt < tjuptFeedHNRIntervalSeconds ||
-		checkedAt-task.Cleanup.LowSince < rules.lowSeconds {
-		return c.saveTask(ctx, task)
-	}
-	// 先登记待删除。即使程序在 qB 收到请求后退出，也不会再次删除同一任务。
+	// 写入前先标为待移除，回执不明确时只对账，不重复请求 qB。
 	task.State = repository.TjuptFeedRemoving
 	if err := c.saveTask(ctx, task); err != nil {
 		return err
 	}
-	rules.observing--
-	err := c.downloader.RemoveTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), rules.uploadThreshold)
+	var err error
+	if code == 20 || code == 21 {
+		err = c.downloader.RemoveTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), rules.uploadThreshold)
+	} else {
+		err = c.downloader.RemoveCancelledTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), code)
+	}
 	switch {
 	case err == nil:
 		task.State = repository.TjuptFeedGone
@@ -167,7 +244,7 @@ func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context,
 	default:
 		// 下载器只在确认尚未提交删除时返回其他错误。重新观察并重新做两次考核确认。
 		task.State = repository.TjuptFeedStarted
-		task.Cleanup = repository.TjuptFeedCleanupObservation{Scope: rules.scope, CheckedAt: checkedAt}
+		task.Cleanup = repository.TjuptFeedCleanupObservation{Scope: rules.scope, CheckedAt: checkedAt, CancelCheckedAt: checkedAt}
 		return c.saveTask(ctx, task)
 	}
 }
@@ -175,6 +252,6 @@ func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context,
 func matchesTjuptCleanupAssessment(task repository.TjuptFeedTask, assessment tjupt.Assessment) bool {
 	sourceID, err := strconv.ParseInt(task.SourceID, 10, 64)
 	return err == nil && sourceID > 0 && task.AddedOn > 0 && assessment.RecordID > 0 && assessment.TorrentID == sourceID &&
-		assessment.CanRetire && assessment.Code != nil && (*assessment.Code == 20 || *assessment.Code == 21) &&
+		assessment.CanRetire && assessment.Code != nil &&
 		!assessment.AddedAt.IsZero() && assessment.AddedAt.Unix() >= task.AddedOn
 }

@@ -27,6 +27,7 @@ type tjuptFeedDownloader interface {
 	AddTjuptFeedTorrent(context.Context, []byte, string, string, bool, []string, string, string, downloaderclient.TjuptFeedAddOptions) (*downloaderclient.TaggedQBTorrent, error)
 	ResumeTjuptFeedTorrent(context.Context, string, int64, string, string) (*downloaderclient.TaggedQBTorrent, error)
 	RemoveTjuptFeedTorrent(context.Context, string, int64, string, int64) error
+	RemoveCancelledTjuptFeedTorrent(context.Context, string, int64, string, int) error
 	EnsureTjuptFeedDisplayTag(context.Context, string, int64, string) error
 	RemoveTjuptFeedLegacyTags(context.Context, string, int64, string) error
 	PruneEmptyTjuptFeedMarker(context.Context, string) error
@@ -62,7 +63,7 @@ func (f *TjuptFeed) run(parent context.Context, trial bool) (TjuptFeedResult, er
 		}
 		settings, _ := decodeTjuptFeedSettings(row.Policy)
 		fetchRSS = row.LastRun == 0 || row.LastRun+int64(row.IntervalMinutes)*60 <= now.Unix()
-		sampleCleanup = settings.CleanupEnabled && (row.LastCleanup == 0 ||
+		sampleCleanup = (settings.CleanupEnabled || settings.CancelCleanupEnabled) && (row.LastCleanup == 0 ||
 			row.LastCleanup+tjuptFeedCleanupSampleSeconds <= now.Unix())
 		if !fetchRSS && !sampleCleanup {
 			return result, nil
@@ -133,6 +134,7 @@ func (f *TjuptFeed) runCycle(ctx context.Context, row repository.TjuptFeedContro
 			cycle.cleanupMessage = "自动退种等待有效的北洋园 H&R API Token"
 		} else {
 			cycle.cleanup = &tjuptFeedCleanup{
+				lowEnabled: cfg.CleanupEnabled, cancelEnabled: cfg.CancelCleanupEnabled,
 				scope:         tjuptFeedDigest(f.cleanupEpoch, scope, d.Password, d.APIKey, fmt.Sprint(row.Revision)),
 				previousRunAt: row.LastCleanup, runAt: runAt,
 				token: hnrConfig.hnr, lookup: f.plugin.site.Status,

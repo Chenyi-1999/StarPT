@@ -14,15 +14,17 @@ import (
 )
 
 type tjuptCleanupFixture struct {
-	feed       *TjuptFeed
-	qb         *tjuptFeedFakeQB
-	task       repository.TjuptFeedTask
-	lease      string
-	sampleAt   int64
-	firstRunAt int64
-	calls      int
-	status     tjupt.Assessment
-	siteErr    error
+	feed          *TjuptFeed
+	qb            *tjuptFeedFakeQB
+	task          repository.TjuptFeedTask
+	lease         string
+	sampleAt      int64
+	firstRunAt    int64
+	calls         int
+	status        tjupt.Assessment
+	siteErr       error
+	cancelEnabled bool
+	disableLow    bool
 }
 
 type tjuptCleanupSite struct {
@@ -90,7 +92,7 @@ func (f *tjuptCleanupFixture) sample(t *testing.T, count, lowMinutes int) *tjupt
 		task := rows[0]
 		cycle = &tjuptFeedCycle{repo: f.feed.repo, lease: f.lease, downloader: f.qb, scope: task.Scope,
 			active: 1, used: task.SizeBytes, cleanup: &tjuptFeedCleanup{
-				scope: "observation-epoch", previousRunAt: f.sampleAt - 60, runAt: f.sampleAt,
+				lowEnabled: !f.disableLow, cancelEnabled: f.cancelEnabled, scope: "observation-epoch", previousRunAt: f.sampleAt - 60, runAt: f.sampleAt,
 				token: mockTjuptHNR, uploadThreshold: 100 * 1024, lowSeconds: int64(lowMinutes) * 60, sampleGap: 105,
 				lookup: func(_ context.Context, token string, hashes []string) (map[string]tjupt.Assessment, error) {
 					f.calls++
@@ -267,6 +269,12 @@ func TestTjuptFeedCleanupConfigRemainsOptInAndSupportsExistingClients(t *testing
 }
 
 func TestTjuptFeedCleanupCadenceDoesNotReadRSSEarlyOrRunInTrial(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(map[bool]string{true: "cancel only", false: "low speed only"}[cancel], func(t *testing.T) { testTjuptCleanupCadence(t, cancel) })
+	}
+}
+
+func testTjuptCleanupCadence(t *testing.T, cancel bool) {
 	ctx := context.Background()
 	db, plugin, dir := newTjuptFeedTest(t)
 	hnr := &tjuptCleanupSite{}
@@ -277,7 +285,12 @@ func TestTjuptFeedCleanupCadenceDoesNotReadRSSEarlyOrRunInTrial(t *testing.T) {
 	}
 	input := configureTjuptFeedTest(t, feed)
 	optIn := true
-	input.IntervalMinutes, input.CleanupEnabled = 120, &optIn
+	input.IntervalMinutes = 120
+	if cancel {
+		input.CancelCleanupEnabled = &optIn
+	} else {
+		input.CleanupEnabled = &optIn
+	}
 	if err := feed.Save(ctx, input); err != nil {
 		t.Fatal(err)
 	}
