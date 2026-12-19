@@ -59,6 +59,7 @@ func TestAutomationPublishOverview(t *testing.T) {
 		{ID: "child-red", SourceTaskID: ownerID, SourceID: "source-one", Target: "failed", State: "failed", UpdatedAt: 40},
 		{ID: "child-duplicate", SourceTaskID: ownerID, SourceID: "source-one", Target: "duplicate", State: "already_exists", PublishConfirmedAt: 70, UpdatedAt: 20},
 		{ID: "source-all-done", SourceID: "source-two", Target: "done", State: "succeeded", PublishAttempted: true, QueueID: &queues[1].ID, UpdatedAt: 80},
+		{ID: "legacy-active", SourceTaskID: "source-old", SourceID: "legacy-source", State: "ready", Target: "in-progress", UpdatedAt: 7},
 		{ID: "source-old", RunID: legacy.ID, SourceID: "legacy-source", Target: "future", Title: "旧资源", State: "succeeded", PublishAttempted: true, PublishConfirmedAt: 42, QueueID: &queues[2].ID, UpdatedAt: 8},
 		{ID: "source-excluded", SourceID: "source-three", Target: "success", State: repository.AutomationStateSkippedMedia, Snapshot: marshal(owner), UpdatedAt: 91},
 		{ID: "source-excluded-partial", SourceID: "source-four", Target: "success", State: "succeeded", PublishAttempted: true, QueueID: &queues[3].ID, Snapshot: marshal(owner), UpdatedAt: 92},
@@ -80,7 +81,7 @@ func TestAutomationPublishOverview(t *testing.T) {
 			{"failed", "失败站", "failed"}, {"unstarted", "未发布站", "unpublished"}, {"duplicate", "已存在站", "duplicate"},
 		}},
 		{ID: "source-old", Title: "旧资源", Targets: []automationPublishTargetView{
-			{"future", "原选第一站", "unknown"}, {"skipped-old", "原选第二站", "duplicate"},
+			{"future", "原选第一站", "unknown"}, {"skipped-old", "原选第二站", "duplicate"}, {"in-progress", "in-progress", "unpublished"},
 		}},
 	}
 	if !reflect.DeepEqual(result["tasks"], want) {
@@ -88,5 +89,65 @@ func TestAutomationPublishOverview(t *testing.T) {
 	}
 	if serialized := marshal(result); strings.Contains(serialized, "private-evidence") || strings.Contains(serialized, "snapshot") {
 		t.Fatalf("response exposed internal fields: %s", serialized)
+	}
+}
+
+// TestAutomationPendingPublicationGroups 验证已结束的资源不再占据首页，部分发布和仍在推进的源组仍各计一条。
+func TestAutomationPendingPublicationGroups(t *testing.T) {
+	service, db := automationFixture(t)
+	var tasks []repository.AutomationTask
+	add := func(id, owner, target, state string) {
+		sourceID := owner
+		if sourceID == "" {
+			sourceID = id
+		}
+		row := repository.AutomationTask{ID: id, SourceTaskID: owner, SourceID: sourceID, Source: "source", Target: target, State: state, Month: "2026-12"}
+		if state == "succeeded" {
+			queue := repository.PublishQueueTask{Trigger: "automation", Status: repository.PublishQueueStatusSuccess}
+			if err := db.Create(&queue).Error; err != nil {
+				t.Fatal(err)
+			}
+			row.PublishAttempted, row.QueueID = true, &queue.ID
+		}
+		tasks = append(tasks, row)
+	}
+	for _, state := range []string{"failed", "cancelled", "already_exists", "duplicate_cleanup", "needs_review", "media_review", "waiting_target", "skipped_media", "succeeded", "deleted", "deleting"} {
+		add(state, "", "one", state)
+	}
+	add("stopped", "", "one", "failed")
+	add("stopped-child", "stopped", "two", "already_exists")
+	add("unstarted", "", "one", "cancelled")
+	tasks[len(tasks)-1].Snapshot = "{\"publish_targets\":[{\"id\":\"one\"},{\"id\":\"two\"}]}"
+	add("partial", "", "one", "succeeded")
+	add("partial-child", "partial", "two", "failed")
+	add("mixed", "", "one", "failed")
+	add("mixed-child", "mixed", "two", "queued_publish")
+	add("mixed-third", "mixed", "three", "ready")
+	add("active", "", "one", "downloading")
+	add("media", "", "one", "waiting_media")
+	tasks[len(tasks)-1].Message = "等待自动读取媒体信息"
+	add("manual", "", "one", "waiting_media")
+	tasks[len(tasks)-1].Message = "已有人工截图待确认，请人工核实"
+	add("done", "", "one", "succeeded")
+	add("done-child", "done", "two", "succeeded")
+	if err := db.Create(&tasks).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []func(context.Context) (map[string]any, int){service.ListPendingPublishPreview, service.ListPendingPublishTasks} {
+		result, status := list(context.Background())
+		if status != 200 || result["total"] != 4 {
+			t.Fatalf("status=%d result=%v", status, result)
+		}
+		got := map[string]int{}
+		for _, group := range result["tasks"].([]automationPendingPublishTask) {
+			got[group.ID] = len(group.Targets)
+		}
+		if !reflect.DeepEqual(got, map[string]int{"active": 1, "mixed": 3, "partial": 2, "media": 1}) {
+			t.Fatalf("待发布分组错误 %v", got)
+		}
+	}
+	all, err := service.repo.Tasks()
+	if err != nil || len(all) != len(tasks) {
+		t.Fatal("任务历史被改变")
 	}
 }

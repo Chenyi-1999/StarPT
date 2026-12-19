@@ -13,6 +13,7 @@ type AutomationPublishOverviewRow struct {
 	Snapshot         string
 	PublishAttempted bool
 	PublishAccepted  bool
+	ManualMedia      bool
 	BatchDuplicate   bool
 }
 
@@ -22,8 +23,9 @@ func (r *AutomationRepository) PublishOverviewTasks() ([]AutomationPublishOvervi
 	err := r.db.Model(&AutomationTask{}).
 		Select(`id, source_task_id, run_id, source_id, info_hash, title, target, state, publish_attempted, batch_duplicate,
 		` + automationSuccessfulQueueExpr + ` AS publish_accepted,
+		` + automationManualMediaExpr + ` AS manual_media,
 		CASE WHEN COALESCE(source_task_id, '') = '' THEN snapshot ELSE '' END AS snapshot`).
-		Order("updated_at DESC").Order("id ASC").Find(&rows).Error
+		Where("COALESCE(monthly_cleanup, '') = ''").Order("updated_at DESC").Order("id ASC").Find(&rows).Error
 	return rows, err
 }
 

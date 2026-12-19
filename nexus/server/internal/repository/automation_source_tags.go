@@ -15,7 +15,7 @@ const (
 // automationSourceTagOwners 匹配待清理标记或尚未同步完成标签的源任务。
 func (r *AutomationRepository) automationSourceTagOwners() *gorm.DB {
 	return r.db.Model(&AutomationTask{}).
-		Where("download_attempted = ? AND COALESCE(source_task_id, '') = ''", true).
+		Where("download_attempted = ? AND COALESCE(source_task_id, '') = '' AND COALESCE(monthly_cleanup, '') = ''", true).
 		Where("(COALESCE(source_tags_cleaned, ?) = ? OR (COALESCE(source_qb_added_on, 0) > 0 AND COALESCE(source_tag_status, '') <> ?))",
 			false, false, automationSourceTagCompleted).
 		Where("state <> ? AND info_hash <> '' AND downloader_id <> '' AND save_path <> ''", "reserved")

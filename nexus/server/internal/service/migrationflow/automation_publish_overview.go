@@ -40,7 +40,7 @@ type automationLegacyPublishRun struct {
 	candidates map[string]policy.Candidate
 }
 
-// ListPendingPublishTasks 按源资源读取未全部发布的任务和各目标站状态。
+// ListPendingPublishTasks 按源资源读取仍在推进或只在部分目标发布成功的任务。
 // 只读持久证据，不访问站点或下载器，也不返回冻结配置。
 func (s *AutomationService) ListPendingPublishTasks(ctx context.Context) (map[string]any, int) {
 	return s.listPendingPublishTasks(ctx, 0)
@@ -161,7 +161,7 @@ func pendingAutomationPublishView(group *automationPublishOverviewGroup, run aut
 		planning = legacyAutomationPublishTargets(group, run)
 	}
 	seen := make(map[string]bool, len(planning))
-	pending := false
+	published, active := 0, false
 	appendTarget := func(target automationFrozenPublishTarget) {
 		if target.ID == "" || seen[target.ID] {
 			return
@@ -173,7 +173,15 @@ func pendingAutomationPublishView(group *automationPublishOverviewGroup, run aut
 			return
 		}
 		status := automationPublishStatus(row, target.Duplicate)
-		pending = pending || status != "published"
+		if status == "published" {
+			published++
+		} else if status != "duplicate" && !row.ManualMedia {
+			// 只有实际进入流程的站点才会推进。冻结名单里未创建的站点不能让已经终止的源组重新出现。
+			switch row.State {
+			case "reserved", "downloading", repository.AutomationStateWaitingBatch, "preparing", repository.AutomationStateWaitingMedia, "ready", "queued_publish", "publishing":
+				active = true
+			}
+		}
 		name := target.Name
 		if name == "" {
 			name = target.ID
@@ -186,7 +194,7 @@ func pendingAutomationPublishView(group *automationPublishOverviewGroup, run aut
 	for _, row := range group.rows {
 		appendTarget(automationFrozenPublishTarget{ID: row.Target})
 	}
-	return task, pending
+	return task, active || (published > 0 && published < len(task.Targets))
 }
 
 // legacyAutomationPublishTargets 旧记录用原批次的目标名单，缺失时仍保留执行快照与已建站点。

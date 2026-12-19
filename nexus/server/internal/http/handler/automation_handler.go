@@ -22,6 +22,8 @@ func NewAutomationHandler(service *migrationflow.AutomationService) *AutomationH
 // RegisterRoutes 注册模块管理、网页预览和显式任务操作。
 func (h *AutomationHandler) RegisterRoutes(g *gin.RouterGroup) {
 	g.GET("/settings", h.GetSettings)
+	g.GET("/monthly-cleanup", h.MonthlyCleanup)
+	g.PUT("/monthly-cleanup", h.UpdateMonthlyCleanup)
 	g.GET("/download-options", h.DownloadOptions)
 	g.PUT("/settings", h.UpdateSettings)
 	g.GET("/preview", h.LatestPreview)
@@ -196,5 +198,25 @@ func (h *AutomationHandler) Reconcile(c *gin.Context) {
 		return
 	}
 	result, status := h.service.Reconcile(c.Request.Context(), c.Param("id"), url)
+	c.JSON(status, result)
+}
+
+// MonthlyCleanup 仅读取月度授权和最近处理结果，不连接下载器。
+func (h *AutomationHandler) MonthlyCleanup(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	result, status := h.service.MonthlyCleanup(c.Request.Context())
+	c.JSON(status, result)
+}
+
+// UpdateMonthlyCleanup 独立保存清理策略，严格校验请求正文，不提供即时删除入口。
+func (h *AutomationHandler) UpdateMonthlyCleanup(c *gin.Context) {
+	var body migrationflow.MonthlyCleanupUpdate
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 65536))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&body) != nil || decoder.Decode(new(any)) != io.EOF || body.Enabled == nil || body.UpdatedAt == nil || *body.UpdatedAt < 0 || body.ProtectedSites == nil || body.MinSeedDays < 1 || body.MinSeedDays > 3650 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请提供完整的月度清理设置和有效的做种天数"})
+		return
+	}
+	result, status := h.service.UpdateMonthlyCleanup(c.Request.Context(), body)
 	c.JSON(status, result)
 }

@@ -68,7 +68,7 @@ func (d Downloader) AutomationTargetTags(ctx context.Context) ([]string, error) 
 	for _, tag := range tags {
 		name := strings.TrimSpace(tag)
 		if name == "" || strings.Contains(name, ",") || strings.IndexFunc(name, unicode.IsControl) >= 0 ||
-			strings.HasPrefix(name, "starpt-auto-") || strings.HasPrefix(name, "starpt-tjupt-trial-") {
+			strings.HasPrefix(name, "starpt-auto-") || strings.HasPrefix(name, "starpt-target-auto-") || strings.HasPrefix(name, "starpt-tjupt-trial-") {
 			continue
 		}
 		names = append(names, name)

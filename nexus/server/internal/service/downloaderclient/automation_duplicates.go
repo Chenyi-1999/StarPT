@@ -28,6 +28,7 @@ type automationDuplicateTorrent struct {
 	Progress     *float64 `json:"progress"`
 	AmountLeft   *int64   `json:"amount_left"`
 	AutoManaged  *bool    `json:"auto_tmm"`
+	SeedingTime  *int64   `json:"seeding_time"`
 }
 
 // WithAutomationSourceAddedOn 返回使用已持久化添加时间复核源任务的下载器副本。

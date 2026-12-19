@@ -235,3 +235,10 @@ STARPT 启动后立即检查到期记录，之后每 5 分钟最多检查 50 个
 只有本地发布前检查明确拦截且从未放行上传时，才可确定请求没有发送。超时、断连、重启或缺少可信回执的上传保持待核对，禁止自动重发。找到目标站的本人发布记录后，继续使用原有的 `reconcile` 入口核对详情链接。
 
 `GET /api/automation/tasks?review=1` 的 `can_confirm_unpublished` 标记仅适用于已尝试、队列失败、未发现目标链接或做种凭证的待核对项。管理员核对目标站后，可用管理页登录态提交 `POST /api/automation/tasks/:id/confirm-unpublished`，JSON 为 `{"confirmed":true,"updated_at":<列表中的毫秒时间戳>}`。没有明确确认或时间戳无效返回 HTTP 400。任务已变更、租约在用、已有结果证据或重复确认返回 HTTP 409。成功返回 HTTP 200，保留原尝试标记、队列和下载记录，并将该条结案为未发布。接口本身不发起下载、重传或删除。名额按整组源资源重新计算，原有月度计划可能选取其他资源。
+
+## 自动转种待发布与月度清理（v1.2.36）
+
+- GET /api/automation/tasks?publish_pending=1 与 preview=1 使用相同的源组口径。仍有自动执行中的目标，或至少有一站发布成功且尚有未成功的目标时计入。仅失败、取消、重复、待人工核对或分类跳过的组不计入。各站状态保持独立。
+- 管理页 GET /api/automation/monthly-cleanup 只读返回 settings 和 rows。每组最近一条记录包含 id、title、month、state、message、updated_at。skipped 表示跳过，unknown 表示删除请求未确认且禁止自动重发，checking 表示已接收等待回读，archived 表示已归档。
+- PUT 同一路径完整提交 enabled、min_seed_days（1 至 3650 整数，默认 30）、protected_sites（站点 ID 数组）、updated_at（读取时的毫秒版本）。开启、降低天数或缩小保留范围还需 confirmed=true。缺字段、未知字段或未确认返回 400，版本冲突返回 409。启用起始月 start_month 由服务端按上海时间生成。开关默认关闭，读取及保存均不触发删除。此设置不向机器端开放。
+- 归档保留发布回执、月度配额、源站防重及原任务关联。插件列表隐藏归档任务，月度清理记录仍可查。无手动执行或批量重发接口。

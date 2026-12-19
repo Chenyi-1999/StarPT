@@ -649,6 +649,7 @@ const automationPollInterval = 30 * time.Second
 // Start 扫描和任务推进各自串行运行，慢站点不占用下载、媒体及做种轮询的时间。
 func (s *AutomationService) Start() {
 	s.start.Do(func() {
+		go s.runMonthlyCleanup()
 		scanWake := make(chan struct{}, 1)
 		go func() {
 			timer := time.NewTimer(automationPollInterval)

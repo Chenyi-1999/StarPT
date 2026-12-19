@@ -584,3 +584,9 @@
 ### D. 部署、更新和状态说明
 
 `Dockerfile.ptmove` 构建 Vue 资源和 Go 服务，更新使用 STARPT 发行的 Docker 镜像和 Compose。安装方法见 [v1.0.0 发行说明](../../../docs/RELEASE-v1.0.0.md)，152 的当前运行信息见 [部署记录](../../../docs/DEPLOYMENT.json)。部署或升级前应为该实例单独备份 Compose、`.env.ptmove`、完整 `data/` 与对应镜像；回滚应恢复同一版本组的数据和加密密钥。
+
+## 自动转种待发布与月度清理（v1.2.36）
+
+- internal/repository/automation_publish_overview.go 与 internal/service/migrationflow/automation_publish_overview.go 统一首页预览和列表口径。
+- internal/repository/automation_monthly_cleanup.go 管理独立策略、分批筛选、授权事务与回执。internal/service/migrationflow/automation_monthly_cleanup*.go 负责调度、站点与文件归属、存储检查和回读。每 5 分钟选取最多 16 个源组，跳过组 24 小时后或策略改变时重新核对。
+- internal/service/acquire/fetch/automation_monthly_files.go 提取原种文件清单。internal/service/downloaderclient/automation_monthly_cleanup*.go 复核实际做种、Tracker、路径与共用证据。清理前冻结整组，网络结果不确定时禁止自动重复提交。

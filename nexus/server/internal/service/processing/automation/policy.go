@@ -166,6 +166,12 @@ func Validate(s Settings) error {
 	if strings.ContainsAny(s.TargetTags+s.TargetCategory+s.TargetSavePath, "\x00\r\n") {
 		return errors.New("目标做种设置不能包含换行或空字符")
 	}
+	for _, tag := range strings.Split(s.TargetTags, ",") {
+		name := strings.TrimSpace(tag)
+		if strings.HasPrefix(name, "starpt-target-auto-") || strings.HasPrefix(name, "starpt-auto-") {
+			return errors.New("不能将自动任务归属标记设置为目标标签")
+		}
+	}
 	if s.MonthlyLimit < 1 || s.MonthlyLimit > 100 || s.MinSeeders < 0 || s.MinSeeders > 100000 || s.MinLeechers < 0 || s.MinLeechers > 100000 {
 		return errors.New("月度次数需为 1–100，做种数不可为负")
 	}

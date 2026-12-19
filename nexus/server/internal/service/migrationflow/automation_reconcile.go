@@ -107,7 +107,27 @@ func (s *AutomationService) reconcileTask(ctx context.Context, task repository.A
 			Tags:     strings.Split(snapshot.Settings.TargetTags, ","),
 			Category: snapshot.Settings.TargetCategory,
 		}
+		native, recordTarget := d.(downloaderclient.Downloader)
+		recordTarget = recordTarget && !strings.EqualFold(task.InfoHash, task.TargetHash)
+		if recordTarget && task.TargetQBAddedOn == 0 {
+			// EnsureTargetSeeding 仅在新建 qB 任务时应用标签，不接管已有目标种。
+			options.Tags = append(options.Tags, downloaderclient.AutomationTargetOwnershipTag(task.ID))
+		}
 		err = d.EnsureTargetSeeding(data, task.ID+"-target.torrent", savePath, task.TargetHash, options)
+		if recordTarget && !gateRefusedRepair {
+			if task.TargetQBAddedOn == 0 {
+				added, receiptErr := native.ReadAutomationTargetReceipt(ctx, task.TargetHash, task.ID, savePath)
+				if receiptErr == nil && added > 0 {
+					if s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"target_qb_added_on": added}, s.now()) != nil {
+						return
+					}
+					task.TargetQBAddedOn = added
+				}
+			}
+			if task.TargetQBAddedOn > 0 {
+				_ = native.NormalizeAutomationTargetReceipt(ctx, task.TargetHash, task.ID, savePath, task.TargetQBAddedOn)
+			}
+		}
 		repairUnconfirmed = err != nil && !gateRefusedRepair && !errors.Is(err, repository.ErrAutomationPluginDisabled)
 	} else if !errors.Is(err, repository.ErrAutomationPluginDisabled) {
 		return

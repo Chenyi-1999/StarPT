@@ -55,7 +55,7 @@ func (r *AutomationRepository) BeginAutomationDeletion(id string, expected Autom
 		queueIDs := make([]int64, 0, len(group))
 		for _, row := range group {
 			requestIncluded = requestIncluded || row.ID == id
-			if !CanRequestAutomationDeletion(row.State, row.PublishAttempted, row.DuplicateCleanupAttempted) ||
+			if row.MonthlyCleanup != "" || !CanRequestAutomationDeletion(row.State, row.PublishAttempted, row.DuplicateCleanupAttempted) ||
 				row.State == AutomationStateDeleting || row.LeaseUntil > now.UnixMilli() || row.PublishConfirmedAt != 0 ||
 				row.TargetHash != "" || row.ResultURL != "" || row.BatchDuplicate ||
 				(row.ID != owner.ID && (!owner.DownloadAttempted || row.DownloadAttempted ||

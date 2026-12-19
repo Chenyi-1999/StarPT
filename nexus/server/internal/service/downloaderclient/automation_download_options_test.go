@@ -115,7 +115,7 @@ func TestAutomationTargetTags(t *testing.T) {
 		body string
 		want []string
 	}{
-		{`["北洋园"," 电影 ","电影","a,b","starpt-auto-abc","starpt-tjupt-trial-abc",""]`, []string{"北洋园", "电影"}},
+		{`["北洋园"," 电影 ","电影","a,b","starpt-auto-abc","starpt-target-auto-abc","starpt-tjupt-trial-abc",""]`, []string{"北洋园", "电影"}},
 		{"[]", []string{}},
 		{"null", nil},
 		{"{}", nil},

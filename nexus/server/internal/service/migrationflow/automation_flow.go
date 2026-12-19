@@ -189,7 +189,11 @@ func (s *AutomationService) advanceTask(ctx context.Context, task repository.Aut
 			s.failTask(task, "无法保存任务种子元数据", false)
 			return
 		}
-		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, map[string]any{"state": "downloading", "torrent_path": torrentPath, "download_attempted": true, "message": "等待完整文件下载与实际校验"}, s.now()); err != nil {
+		addition := map[string]any{"state": "downloading", "torrent_path": torrentPath, "download_attempted": true, "message": "等待完整文件下载与实际校验"}
+		if native, ok := d.(downloaderclient.Downloader); ok {
+			addition["qb_identity"] = native.AutomationDeletionIdentity()
+		}
+		if err = s.repo.Advance(task.ID, task.LeaseToken, task.State, addition, s.now()); err != nil {
 			return
 		}
 		task.State = "downloading"

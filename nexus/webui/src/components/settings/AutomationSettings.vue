@@ -345,6 +345,7 @@
           <p v-if="runDisabledReason" class="hint">{{ runDisabledReason }}</p>
           <p v-else class="hint">运行计划使用已保存的规则。</p>
         </div>
+        <AutomationMonthlyCleanup :sites="sites" :plugin-enabled="pluginEnabled" />
       </div>
     </el-card>
     <el-card
@@ -743,6 +744,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Search, Setting, Tickets, Timer } from '@element-plus/icons-vue'
 import { useRoute } from 'vue-router'
 import AutomationDisclosure from './AutomationDisclosure.vue'
+import AutomationMonthlyCleanup from './AutomationMonthlyCleanup.vue'
 
 const props = defineProps<{ pluginEnabled: boolean }>()
 const route = useRoute()

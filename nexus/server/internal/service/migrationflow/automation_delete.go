@@ -107,7 +107,7 @@ func (s *AutomationService) DeleteTaskContext(ctx context.Context, id string) (m
 
 // canDeleteAutomationTask 为管理页初筛，并在接到手动请求时尽早识别不可操作的记录。
 func canDeleteAutomationTask(task repository.AutomationTask, now time.Time) bool {
-	return repository.CanRequestAutomationDeletion(task.State, task.PublishAttempted, task.DuplicateCleanupAttempted) &&
+	return task.MonthlyCleanup == "" && repository.CanRequestAutomationDeletion(task.State, task.PublishAttempted, task.DuplicateCleanupAttempted) &&
 		task.PublishConfirmedAt == 0 && task.TargetHash == "" && task.ResultURL == "" && task.LeaseUntil <= now.UnixMilli() && !task.BatchDuplicate
 }
 
