@@ -438,6 +438,7 @@ func TestMonthlyCleanupOtherDownloader(t *testing.T) {
 func TestMonthlyCleanupLeafMount(t *testing.T) {
 	fixture := monthlyCleanupFixture()
 	dir := t.TempDir()
+	other := t.TempDir()
 	file := filepath.Join(dir, "data")
 	if err := os.WriteFile(file, []byte("content"), 0600); err != nil {
 		t.Fatal(err)
@@ -446,10 +447,12 @@ func TestMonthlyCleanupLeafMount(t *testing.T) {
 		switch name {
 		case "/nas/Film":
 			return dir
+		case "/nas/Other Film/invisible.mkv":
+			return filepath.Join(other, "not-visible")
 		case "/nas/Film/movie.mkv", "/nas/Other Film/movie.mkv":
 			return file
 		default:
-			return filepath.Join(dir, "other")
+			return other
 		}
 	}
 	qb := duplicateTestQB(t, func(w http.ResponseWriter, r *http.Request) {
@@ -464,8 +467,14 @@ func TestMonthlyCleanupLeafMount(t *testing.T) {
 			t.Error(r.URL.Path)
 		}
 	})
-	err := duplicateTestDownloader(qb.URL).DeleteAutomationMonthGroup(context.Background(), fixture.group, monthlyFullAge, func([]string) error { t.Fatal("不应删除"); return nil })
-	if err == nil || !strings.Contains(err.Error(), "共用") {
-		t.Fatal(err)
+	for _, scenario := range []struct{ name, reason string }{
+		{"Other Film/movie.mkv", "共用"},
+		{"Other Film/invisible.mkv", "不可见"},
+	} {
+		fixture.files[monthlyOtherHash][0]["name"] = scenario.name
+		err := duplicateTestDownloader(qb.URL).DeleteAutomationMonthGroup(context.Background(), fixture.group, monthlyFullAge, func([]string) error { t.Fatal("不应删除"); return nil })
+		if err == nil || !strings.Contains(err.Error(), scenario.reason) {
+			t.Fatal(scenario.name, err)
+		}
 	}
 }

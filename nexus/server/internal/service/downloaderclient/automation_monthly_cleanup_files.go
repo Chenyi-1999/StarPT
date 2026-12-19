@@ -49,7 +49,7 @@ func verifyMonthlyCleanupExternalFiles(client *qbClient, rows []automationDuplic
 		p, origin = key(p), key(origin)
 		segments, name := strings.Split(p, "/"), path.Base(p)
 		for _, known := range layouts {
-			if origin != known.origin && (slices.Contains(segments, known.root) || known.names[name]) {
+			if group[0].LocalPath == nil && origin != known.origin && (slices.Contains(segments, known.root) || known.names[name]) {
 				return true
 			}
 		}
@@ -74,12 +74,18 @@ func verifyMonthlyCleanupExternalFiles(client *qbClient, rows []automationDuplic
 			}
 		}
 	}
-	sameFile := func(p string) bool {
+	checkIdentity := func(p string) error {
 		if local == nil || p == "" {
-			return false
+			return nil
 		}
 		info, err := os.Stat(local(p))
-		return err == nil && slices.ContainsFunc(roots, func(root os.FileInfo) bool { return os.SameFile(info, root) })
+		if err != nil {
+			return errors.New("其他 qB 种子的文件或目录不可见，无法核实是否共用")
+		}
+		if slices.ContainsFunc(roots, func(root os.FileInfo) bool { return os.SameFile(info, root) }) {
+			return errors.New("同组数据被其他 qB 种子共用")
+		}
+		return nil
 	}
 	errShared := errors.New("同组数据可能被其他 qB 种子共用")
 	for _, row := range rows {
@@ -92,6 +98,9 @@ func verifyMonthlyCleanupExternalFiles(client *qbClient, rows []automationDuplic
 		}
 		if row.DownloadPath != "" {
 			temporary := automationDuplicatePath(row.DownloadPath)
+			if err := checkIdentity(temporary); err != nil {
+				return err
+			}
 			if temporary == "" || key(temporary) != key(origin) && (overlaps(temporary) || aliases(temporary, temporary)) {
 				return errShared
 			}
@@ -102,7 +111,13 @@ func verifyMonthlyCleanupExternalFiles(client *qbClient, rows []automationDuplic
 		if content != "" && content != origin && (overlaps(content) || aliases(content, origin)) {
 			return errShared
 		}
-		if aliases(origin, origin) || sameFile(content) || sameFile(origin) {
+		if err := checkIdentity(content); err != nil {
+			return err
+		}
+		if err := checkIdentity(origin); err != nil {
+			return err
+		}
+		if aliases(origin, origin) {
 			return errShared
 		}
 		if local == nil && !overlaps(origin) && content != "" && content != origin {
@@ -114,7 +129,10 @@ func verifyMonthlyCleanupExternalFiles(client *qbClient, rows []automationDuplic
 		}
 		for _, name := range files {
 			file := path.Join(origin, name)
-			if overlaps(file) || aliases(file, origin) || sameFile(file) {
+			if err := checkIdentity(file); err != nil {
+				return err
+			}
+			if overlaps(file) || aliases(file, origin) {
 				return errShared
 			}
 		}

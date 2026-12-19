@@ -1805,3 +1805,9 @@
 - 变更范围包括根 Compose、API 与使用说明、nexus/Dockerfile.ptmove、server 启动版本、结构文档及 automation 的 handler、repository、migrationflow、downloaderclient、fetch、policy 与测试，webui 的 AutomationSettings、AutomationMonthlyCleanup 和对应 dist。cleanup_ui 与 cleanup_qb 分工实现，card_release_review 独立复核。已修订挂载别名、队列证据、轮换复查和人工截图分类。新增文件身份核实与单活下载器约束，其他下载器有有效目录记录时跳过。旧记录要求发布回执、原种、路径、Tracker 和最长一小时的添加窗口同时吻合。风险组整组跳过并记录，删除回执不明不重发。
 - 本机 Windows 月度和挂载测试通过。较早一轮 Windows 跨包测试遇到既有临时 SQLite 文件占用。152 隔离环境最新全量 Go 测试 33 包通过，go vet 通过，重点包三轮乱序竞态测试通过。曾修正轮转测试中重复源 ID 和测试模拟下载器类型。前端 16 项测试、类型检查、修改组件 lint、Vite 构建通过，存在原有大块提示。模拟接口与 1380 和 390 像素页面检查覆盖开关、确认取消、键盘及布局。两个仓库基线相同，Gitee 基础版 28 个附件回读核验完成。
 - 站点未统一提供账户保种义务查询。需核实站点规则并使用额外保种名单。未开启真实清理，未对真实下载、做种或站点执行删除和发布。本条随候选提交，尚未推送或部署，待 152 同提交镜像启动与验收后发行。
+
+## STARPT-20261219-MONTHLY-1237 — 2026-12-19T13:08:12+08:00 — Codex /root
+
+- 关联 STARPT-20261219-CARD-1236。v1.2.36 的 984c593 已在 152 断网容器启动并通过 49 个前端文件比对、13 个模拟终态归零、部分成功及进行中计数、配置权限与确认、归档生成和镜像重新导入。两个仓库已快进至同一提交并打标。Gitee 已独立回读 5 个附件、按安装说明重建并比对，GitHub 附件仍在上传。该版未部署到 OVH。两站 v1.2.33 基础版镜像逐卷比对一致。
+- card_release_review 发现其他种子的文件对下载器可见但服务端无法读取时，路径比对仍可能遗漏别名。v1.2.37 修正 downloaderclient/automation_monthly_cleanup_files.go 与对应测试，外部种子目录或文件无法核实时整组跳过。更新 docs/STARPT_GUIDE.md、compose.starpt.yaml、nexus/Dockerfile.ptmove 与 fork_update.go。建议使用修订版后再启用月度清理。
+- 本机下载器三轮乱序测试、152 Linux 三轮竞态测试、33 包全量测试与 go vet 通过。OVH 原版健康，既有计划已完成，未更改真实数据，未启用清理。该修订随本条提交，尚未推送或部署，待修订版同提交镜像验收及两站发行。
