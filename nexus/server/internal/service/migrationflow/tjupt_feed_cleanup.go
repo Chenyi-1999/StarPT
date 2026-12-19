@@ -28,6 +28,9 @@ type tjuptCleanupCheck struct {
 }
 
 type tjuptFeedCleanup struct {
+	remover             tjuptFeedDownloader
+	storage             downloaderclient.TjuptCleanupStorage
+	shared              int
 	lowEnabled          bool
 	cancelEnabled       bool
 	pendingCancellation int
@@ -122,6 +125,9 @@ func (c *tjuptFeedCycle) runCleanup(ctx context.Context, now func() time.Time) e
 			rules.observing, rules.removed, rules.uncertain)
 		if rules.cancelEnabled {
 			c.cleanupMessage += fmt.Sprintf("，考核取消待复核 %d 项", rules.pendingCancellation)
+		}
+		if rules.shared > 0 {
+			c.cleanupMessage += fmt.Sprintf("，文件共用或归属不明跳过 %d 项", rules.shared)
 		}
 		if rules.lookupFailed {
 			c.cleanupMessage += "，部分 H&R 查询未完成，保留相关任务"
@@ -222,11 +228,17 @@ func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context,
 	if err := c.saveTask(ctx, task); err != nil {
 		return err
 	}
+	storage := rules.storage
+	storage.RecordIntent = func(root string) error {
+		task.Cleanup.PayloadRoot = root
+		task.Cleanup.Scope = c.cfg.CleanupFileScope
+		return c.saveTask(ctx, task)
+	}
 	var err error
 	if code == 20 || code == 21 {
-		err = c.downloader.RemoveTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), rules.uploadThreshold)
+		err = rules.remover.RemoveTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), rules.uploadThreshold, storage)
 	} else {
-		err = c.downloader.RemoveCancelledTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), code)
+		err = rules.remover.RemoveCancelledTjuptFeedTorrent(requestCtx, task.Hash, task.AddedOn, tjuptFeedOwnershipTag(task), code, storage)
 	}
 	switch {
 	case err == nil:
@@ -242,6 +254,9 @@ func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context,
 		rules.uncertain++
 		return nil
 	default:
+		if errors.Is(err, downloaderclient.ErrTjuptFeedStorage) {
+			rules.shared++
+		}
 		// 下载器只在确认尚未提交删除时返回其他错误。重新观察并重新做两次考核确认。
 		task.State = repository.TjuptFeedStarted
 		task.Cleanup = repository.TjuptFeedCleanupObservation{Scope: rules.scope, CheckedAt: checkedAt, CancelCheckedAt: checkedAt}

@@ -41,35 +41,38 @@ func (d Downloader) TjuptFeedNorthYangYuanTrackers(ctx context.Context, hash str
 	return client.tjuptFeedNorthYangYuanTrackers(ctx, hash)
 }
 
-// RemoveTjuptFeedTorrent 只移除身份与实时状态均符合条件的一条 qB 任务，保留数据文件。
+// RemoveTjuptFeedTorrent 只移除身份与实时状态均符合条件的一条 qB 任务及其独占数据。
 // 写入只发送一次，仅在后续精确查询确认任务已不存在时返回成功。
-func (d Downloader) RemoveTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, uploadThresholdBytes int64) error {
+func (d Downloader) RemoveTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, uploadThresholdBytes int64, storage TjuptCleanupStorage) error {
 	if uploadThresholdBytes <= 0 {
 		return ErrTjuptFeedScope
 	}
-	return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, func(torrent TaggedQBTorrent) bool {
+	return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, storage, func(torrent TaggedQBTorrent) bool {
 		return torrent.TjuptFeedSeeding() &&
 			torrent.UploadBPS != nil && *torrent.UploadBPS >= 0 && *torrent.UploadBPS < uploadThresholdBytes &&
 			torrent.Uploaded != nil && *torrent.Uploaded >= 0
 	})
 }
 
-// RemoveCancelledTjuptFeedTorrent 移除正式循环已复核取消考核的任务，保留数据文件。
+// RemoveCancelledTjuptFeedTorrent 移除正式循环已复核取消考核的任务及其独占数据。
 // 仅接受状态码 40、41、42，删除前复查任务归属和全部 Tracker。
-func (d Downloader) RemoveCancelledTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, code int) error {
+func (d Downloader) RemoveCancelledTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, code int, storage TjuptCleanupStorage) error {
 	switch code {
 	case 40, 41, 42:
-		return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, func(TaggedQBTorrent) bool { return true })
+		return d.removeTjuptFeedTorrent(ctx, hash, addedOn, marker, storage, func(TaggedQBTorrent) bool { return true })
 	default:
 		return ErrTjuptFeedScope
 	}
 }
 
 // removeTjuptFeedTorrent 核对任务归属、全部 Tracker、规则及租约后，仅发送一次移除请求。
-func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, eligible func(TaggedQBTorrent) bool) error {
+func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, addedOn int64, marker string, storage TjuptCleanupStorage, eligible func(TaggedQBTorrent) bool) error {
 	hash, valid := normalizeTjuptFeedHash(hash)
-	if !valid || addedOn <= 0 || !validTjuptFeedMarkerOrDisplay(marker) {
+	if !valid || addedOn <= 0 || !validTjuptFeedMarkerOrDisplay(marker) || d.effectGuard == nil {
 		return ErrTjuptFeedScope
+	}
+	if storage.LocalPath == nil || storage.SingleLink == nil {
+		return ErrTjuptFeedStorage
 	}
 	client, err := d.newPluginQB()
 	if err != nil {
@@ -77,7 +80,11 @@ func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, add
 	}
 	defer client.client.CloseIdleConnections()
 
-	// 先核对全部 Tracker，再在写入前读取任务归属和实时状态。
+	proof, err := client.prepareTjuptCleanup(ctx, hash, addedOn, marker, storage)
+	if err != nil {
+		return err
+	}
+
 	trackersMatch, err := client.tjuptFeedNorthYangYuanTrackers(ctx, hash)
 	if err != nil {
 		return fmt.Errorf("%w：%v", ErrTjuptFeedScope, err)
@@ -85,18 +92,23 @@ func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, add
 	if !trackersMatch {
 		return ErrTjuptFeedScope
 	}
-	torrent, err := client.tjuptFeedTorrent(ctx, hash)
+	torrent, err := client.recheckTjuptCleanup(ctx, hash, proof, storage)
 	if err != nil {
-		return fmt.Errorf("%w：%v", ErrTjuptFeedScope, err)
+		return err
 	}
 	if torrent == nil || !torrent.tjuptFeedOwned(addedOn, marker) || !eligible(*torrent) ||
 		(torrent.Tracker != "" && !tjuptFeedTrackerURL(torrent.Tracker)) {
 		return ErrTjuptFeedScope
 	}
+	if storage.RecordIntent != nil {
+		if err := storage.RecordIntent(proof.root); err != nil {
+			return err
+		}
+	}
 	if err := checkTjuptFeedEffect(ctx, d.effectGuard); err != nil {
 		return err
 	}
-	form := url.Values{"hashes": {hash}, "deleteFiles": {"false"}}
+	form := url.Values{"hashes": {hash}, "deleteFiles": {"true"}}
 	reply, err := client.pluginRequest(ctx, http.MethodPost, "torrents/delete", "application/x-www-form-urlencoded", strings.NewReader(form.Encode()))
 	if err != nil {
 		return fmt.Errorf("%w：%v", ErrTjuptFeedUnconfirmed, err)
@@ -104,7 +116,10 @@ func (d Downloader) removeTjuptFeedTorrent(ctx context.Context, hash string, add
 	if result := strings.TrimSpace(string(reply)); result != "" && result != "Ok." {
 		return fmt.Errorf("%w：没有收到 qB 任务移除回执", ErrTjuptFeedUnconfirmed)
 	}
-	return client.confirmTjuptFeedRemoved(ctx, hash, addedOn, marker)
+	if err := client.confirmTjuptFeedRemoved(ctx, hash, addedOn, marker); err != nil {
+		return err
+	}
+	return proof.confirmLocalRemoved(ctx)
 }
 
 // tjuptFeedOwned 同时验证加入时间、插件标签和单任务归属标记。

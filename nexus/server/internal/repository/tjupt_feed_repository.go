@@ -54,6 +54,7 @@ type TjuptFeedCleanupObservation struct {
 	CheckedAt         int64  `gorm:"not null;default:0"`
 	ConfirmedAt       int64  `gorm:"not null;default:0"`
 	RecordID          int64  `gorm:"not null;default:0"`
+	PayloadRoot       string `gorm:"type:text"`
 	CancelCode        int    `gorm:"not null;default:0"`
 	CancelCheckedAt   int64  `gorm:"not null;default:0"`
 	CancelConfirmedAt int64  `gorm:"not null;default:0"`
@@ -332,7 +333,7 @@ func (r *TjuptFeedRepository) UpdateTask(ctx context.Context, lease string, now 
 		return tx.Model(&TjuptFeedTask{}).Where("hash = ?", task.Hash).
 			Updates(map[string]any{
 				"state": task.State, "added_on": task.AddedOn,
-				"cleanup_scope": task.Cleanup.Scope, "cleanup_run_at": task.Cleanup.RunAt,
+				"cleanup_payload_root": task.Cleanup.PayloadRoot, "cleanup_scope": task.Cleanup.Scope, "cleanup_run_at": task.Cleanup.RunAt,
 				"cleanup_sampled_at": task.Cleanup.SampledAt, "cleanup_uploaded": task.Cleanup.Uploaded,
 				"cleanup_low_since": task.Cleanup.LowSince, "cleanup_checked_at": task.Cleanup.CheckedAt,
 				"cleanup_confirmed_at": task.Cleanup.ConfirmedAt, "cleanup_record_id": task.Cleanup.RecordID,
@@ -361,4 +362,12 @@ func (r *TjuptFeedRepository) inLease(ctx context.Context, lease string, now int
 		}
 		return apply(tx)
 	})
+}
+
+// ExclusiveDownloader 在删除前确认其他下载器没有仍需保护的种子。
+// 查询失败或未同步过的下载器身份不能作为文件独占证明。
+func (r *TjuptFeedRepository) ExclusiveDownloader(ctx context.Context, id string) bool {
+	var other int64
+	err := r.db.WithContext(ctx).Table("torrents").Where("(downloader_id IS NULL OR downloader_id <> ?) AND (is_hidden = 0 OR is_hidden IS NULL OR COALESCE(hidden_reason, '') <> ?)", id, torrentHideReasonMissingSnapshot).Count(&other).Error
+	return err == nil && other == 0
 }

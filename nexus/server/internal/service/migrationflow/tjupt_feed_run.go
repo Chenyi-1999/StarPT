@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"strings"
 	"time"
 
@@ -26,8 +27,8 @@ type tjuptFeedDownloader interface {
 	TjuptFeedTorrents(context.Context, []string) (map[string]downloaderclient.TaggedQBTorrent, error)
 	AddTjuptFeedTorrent(context.Context, []byte, string, string, bool, []string, string, string, downloaderclient.TjuptFeedAddOptions) (*downloaderclient.TaggedQBTorrent, error)
 	ResumeTjuptFeedTorrent(context.Context, string, int64, string, string) (*downloaderclient.TaggedQBTorrent, error)
-	RemoveTjuptFeedTorrent(context.Context, string, int64, string, int64) error
-	RemoveCancelledTjuptFeedTorrent(context.Context, string, int64, string, int) error
+	RemoveTjuptFeedTorrent(context.Context, string, int64, string, int64, downloaderclient.TjuptCleanupStorage) error
+	RemoveCancelledTjuptFeedTorrent(context.Context, string, int64, string, int, downloaderclient.TjuptCleanupStorage) error
 	EnsureTjuptFeedDisplayTag(context.Context, string, int64, string) error
 	RemoveTjuptFeedLegacyTags(context.Context, string, int64, string) error
 	PruneEmptyTjuptFeedMarker(context.Context, string) error
@@ -63,7 +64,7 @@ func (f *TjuptFeed) run(parent context.Context, trial bool) (TjuptFeedResult, er
 		}
 		settings, _ := decodeTjuptFeedSettings(row.Policy)
 		fetchRSS = row.LastRun == 0 || row.LastRun+int64(row.IntervalMinutes)*60 <= now.Unix()
-		sampleCleanup = (settings.CleanupEnabled || settings.CancelCleanupEnabled) && (row.LastCleanup == 0 ||
+		sampleCleanup = f.filesConfirmed(settings) && (settings.CleanupEnabled || settings.CancelCleanupEnabled) && (row.LastCleanup == 0 ||
 			row.LastCleanup+tjuptFeedCleanupSampleSeconds <= now.Unix())
 		if !fetchRSS && !sampleCleanup {
 			return result, nil
@@ -128,12 +129,22 @@ func (f *TjuptFeed) runCycle(ctx context.Context, row repository.TjuptFeedContro
 	if tjuptHasTag(cfg.storedTags, tjuptTag) {
 		cycle.legacyTrialScopes[1] = trialScopeFor(cfg.storedTags)
 	}
-	if sampleCleanup {
+	if sampleCleanup && f.filesConfirmed(cfg.TjuptFeedSettings) && !trial {
 		hnrConfig, err := f.loadConfig(row, false, true)
 		if err != nil || hnrConfig.hnr == "" {
 			cycle.cleanupMessage = "自动退种等待有效的北洋园 H&R API Token"
 		} else {
+			root := f.plugin.cfg.Get()
+			cleanClient := f.connect(d, func() error {
+				if !f.filesConfirmed(cfg.TjuptFeedSettings) || !reflect.DeepEqual(root["downloaders"], f.plugin.cfg.Get()["downloaders"]) ||
+					!downloaderclient.MonthlyCleanupSingleDownloader(root, cfg.DownloaderID) ||
+					!f.repo.ExclusiveDownloader(ctx, cfg.DownloaderID) {
+					return downloaderclient.ErrTjuptFeedStorage
+				}
+				return guard(nil)
+			})
 			cycle.cleanup = &tjuptFeedCleanup{
+				remover: cleanClient, storage: tjuptCleanupStorage(root, cfg.DownloaderID, cfg.SavePath),
 				lowEnabled: cfg.CleanupEnabled, cancelEnabled: cfg.CancelCleanupEnabled,
 				scope:         tjuptFeedDigest(f.cleanupEpoch, scope, d.Password, d.APIKey, fmt.Sprint(row.Revision)),
 				previousRunAt: row.LastCleanup, runAt: runAt,
@@ -375,6 +386,10 @@ func (c *tjuptFeedCycle) reconcile(ctx context.Context) error {
 	for _, task := range tasks {
 		receipt, exists := receipts[strings.ToLower(task.Hash)]
 		switch {
+		case task.State == repository.TjuptFeedRemoving && task.Cleanup.PayloadRoot != "" && !exists && (c.cleanup == nil || task.Cleanup.Scope != c.cfg.CleanupFileScope || !tjuptPayloadAbsent(c.cleanup.storage, task.Cleanup.PayloadRoot)):
+			if c.cleanup != nil {
+				c.cleanup.uncertain++
+			}
 		case !exists && (task.AddedOn > 0 || (task.ReservedAt > 0 && time.Now().Unix()-task.ReservedAt >= tjuptFeedPendingSeconds)),
 			exists && task.State != repository.TjuptFeedRemoving && task.AddedOn > 0 && receipt.AddedOn > 0 && task.AddedOn != receipt.AddedOn:
 			task.State = repository.TjuptFeedGone

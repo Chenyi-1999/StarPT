@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,7 +94,7 @@ func (f *tjuptCleanupFixture) sample(t *testing.T, count, lowMinutes int) *tjupt
 		task := rows[0]
 		cycle = &tjuptFeedCycle{repo: f.feed.repo, lease: f.lease, downloader: f.qb, scope: task.Scope,
 			active: 1, used: task.SizeBytes, cleanup: &tjuptFeedCleanup{
-				lowEnabled: !f.disableLow, cancelEnabled: f.cancelEnabled, scope: "observation-epoch", previousRunAt: f.sampleAt - 60, runAt: f.sampleAt,
+				remover: f.qb, lowEnabled: !f.disableLow, cancelEnabled: f.cancelEnabled, scope: "observation-epoch", previousRunAt: f.sampleAt - 60, runAt: f.sampleAt,
 				token: mockTjuptHNR, uploadThreshold: 100 * 1024, lowSeconds: int64(lowMinutes) * 60, sampleGap: 105,
 				lookup: func(_ context.Context, token string, hashes []string) (map[string]tjupt.Assessment, error) {
 					f.calls++
@@ -247,7 +249,7 @@ func TestTjuptFeedCleanupConfigRemainsOptInAndSupportsExistingClients(t *testing
 		t.Fatalf("unexpected cleanup defaults: %+v, %v", baseline.Settings, err)
 	}
 	var change TjuptFeedInput
-	if err := json.Unmarshal([]byte(`{"cleanup_enabled":true,"upload_threshold_kib":128,"low_speed_minutes":30}`), &change); err != nil {
+	if err := json.Unmarshal([]byte(`{"cleanup_enabled":true,"cleanup_files_confirmed":true,"upload_threshold_kib":128,"low_speed_minutes":30}`), &change); err != nil {
 		t.Fatal(err)
 	}
 	change.TjuptFeedSettings = input.TjuptFeedSettings
@@ -286,6 +288,7 @@ func testTjuptCleanupCadence(t *testing.T, cancel bool) {
 	input := configureTjuptFeedTest(t, feed)
 	optIn := true
 	input.IntervalMinutes = 120
+	input.CleanupFilesConfirmed = &optIn
 	if cancel {
 		input.CancelCleanupEnabled = &optIn
 	} else {
@@ -332,4 +335,42 @@ func testTjuptCleanupCadence(t *testing.T, cancel bool) {
 	if _, err := feed.run(ctx, false); err != nil || rss.reads != 1 || hnr.calls != 1 {
 		t.Fatalf("neither cadence should run twice immediately: RSS=%d H&R=%d, %v", rss.reads, hnr.calls, err)
 	}
+}
+
+func TestTjuptFeedCleanupReconcilesOnlyInConfirmedLocation(t *testing.T) {
+	ctx := context.Background()
+	f := newTjuptCleanupFixture(t)
+	root := filepath.Join(t.TempDir(), "payload")
+	cycle := &tjuptFeedCycle{repo: f.feed.repo, lease: f.lease, downloader: f.qb, scope: f.task.Scope,
+		cleanup: &tjuptFeedCleanup{storage: downloaderclient.TjuptCleanupStorage{LocalPath: func(p string) string { return p }}}}
+	f.task.State = repository.TjuptFeedRemoving
+	f.task.Cleanup.PayloadRoot, f.task.Cleanup.Scope = root, "confirmed"
+	if err := cycle.saveTask(ctx, f.task); err != nil {
+		t.Fatal(err)
+	}
+	delete(f.qb.rows, f.task.Hash)
+	check := func(want int) {
+		t.Helper()
+		if err := cycle.reconcile(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := f.feed.repo.LiveTasks(ctx, f.task.Scope)
+		if err != nil || len(rows) != want {
+			t.Fatalf("pending tasks %d, expected %d, err=%v", len(rows), want, err)
+		}
+	}
+	cycle.cfg.CleanupFileScope = "other"
+	check(1)
+	cycle.cfg.CleanupFileScope = "confirmed"
+	if err := os.WriteFile(root+".!qB", []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	if err := os.Remove(root + ".!qB"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
 }

@@ -1825,3 +1825,10 @@
 - 文件涉及 nexus/server 的 repository/tjupt_feed_repository、migrationflow/tjupt_feed*、downloaderclient/tjupt_feed_remove 及测试，nexus/webui 的 TjuptRssPanel 和 dist，API_CONTRACT、STARPT_GUIDE、PROJECT_STRUCTURE、Compose、Dockerfile.ptmove、fork_update.go 和本记录。任务表新增四个默认零的观察字段。无旧数据删除或覆盖。
 - 本地两包定向测试通过。Windows 仓储包部分非相关维护测试清理 SQLite 临时文件时占用。腾讯云 152 隔离运行全量 Go 测试 33 个有测试的包和 go vet 通过，含仓储包。末尾筛选命令未匹配，另读日志确认。清理编排与 qB 随机顺序三轮竞态通过。前端 16 项测试、vue-tsc、Vite 构建和产物回读校验通过。复核后分离计时并避免无待复核任务每分钟额外写入。未调用真实下载器执行移除，42 仅有模拟站点回执。
 - 本条随 v1.2.38 候选提交，记录时尚未推送、发行或部署。待同提交镜像验证、双站分发和 OVH 受控切换，结果另记。
+
+## STARPT-20261219-TJUPT-1239 — 2026-12-19T18:56:45+08:00 — Codex /root
+
+- 补记 9131bcf 的腾讯云 152 隔离镜像、升级和 OVH 断网副本验收通过。已快进两库并发布 GitHub v1.2.38，Gitee 私库受附件空间限制未传完，OVH 正式服务仍为 v1.2.37。根据后续要求继续开发，跳过中间版生产切换。Gitee 改为仅保留本次新发行与独立下载文件，保留源代码和标签。
+- 协作 cancel_settings、cancel_ui、cancel_qb，独立复核 cancel_review。v1.2.39 将两条北洋园清理规则统一改为移除 qB 任务及独占数据，保存设置时必须明确确认删除范围，旧选择保留但未确认不运行。授权绑定下载器配置与目录。校验原种、所有任务、挂载、硬链接、外部软链接、实际文件和任务归属，未知或共享则整项跳过。移除前记录载荷路径，回执不明只对账，任务消失而文件仍在时保留待核对。
+- 变更涉及 nexus/server/internal 下的 repository/tjupt_feed_repository、service/migrationflow/tjupt_feed*、service/downloaderclient/tjupt_feed_remove*、相关测试、bootstrap/fork_update.go，TjuptRssPanel.vue 与 dist、Compose、Dockerfile.ptmove、API_CONTRACT、STARPT_GUIDE、PROJECT_STRUCTURE 和本日志。任务表增加清理载荷路径字段。
+- 152 隔离复测 33 个 Go 包和 vet 通过，编排、下载器、站点三轮乱序竞态通过。前端 16 项测试、类型检查、Vite 和构建产物核对通过。Playwright 隔离接口模拟确认和取消、两开关保存重载、键盘及 390px 宽度通过。OVH 当前 441 条 qB 记录均返回下载路径，北洋园目录 228 条均未自动管理。历史残留已只读筛查，尚未删除。此时 v1.2.39 待提交、镜像验证、双站发布、正式切换和按授权启用，结果另记。

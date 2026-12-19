@@ -136,3 +136,23 @@ func TestTjuptFeedCancellationDoesNotBypassLowSpeed(t *testing.T) {
 		t.Fatal("second cancellation not applied")
 	}
 }
+
+func TestTjuptFeedSharedFilesRemainOwned(t *testing.T) {
+	f := cancellationFixture(t, 41)
+	f.qb.removeErr = downloaderclient.ErrTjuptFeedStorage
+	cycle := f.sample(t, 16, 1)
+	if cycle.cleanup.shared != 1 || cycle.active != 1 || !strings.Contains(cycle.cleanupMessage, "归属不明跳过 1 项") {
+		t.Fatal(cycle.cleanupMessage)
+	}
+	rows, err := f.feed.repo.LiveTasks(context.Background(), f.task.Scope)
+	if err != nil || len(rows) != 1 || rows[0].State != "started" || rows[0].Cleanup.CancelConfirmedAt != 0 {
+		t.Fatalf("must retain and require two new checks: %v %v", rows, err)
+	}
+}
+
+func TestTjuptFeedOnlyAcceptsDataVolumes(t *testing.T) {
+	got := tjuptFileMounts("1 0 0:41 / / rw - overlay overlay rw\n2 1 0:8 /data /app/data rw - ext4 /dev/foo rw\n3 1 0:3 / /proc rw - proc proc rw\n4 1 0:7 /data /mnt/my\\040files ro - ext4 /dev/foo rw")
+	if len(got) != 1 || got[0] != "/mnt/my files" {
+		t.Fatalf("unsafe mount set %q", got)
+	}
+}

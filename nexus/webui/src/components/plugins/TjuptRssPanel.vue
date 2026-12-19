@@ -38,6 +38,7 @@ type FeedSettings = {
   save_path: string
   cleanup_enabled: boolean
   cancel_cleanup_enabled: boolean
+  cleanup_files_confirmed?: boolean
   upload_threshold_kib: number
   low_speed_minutes: number
   add_to_top_of_queue?: boolean
@@ -110,6 +111,11 @@ function editableSettings(settings: FeedSettings): FeedSettings {
   }
 }
 
+const needsCleanupConfirmation = computed(() => Boolean(
+  feed.value && draft.value &&
+  (draft.value.cleanup_enabled || draft.value.cancel_cleanup_enabled) &&
+  !feed.value.settings.cleanup_files_confirmed,
+))
 const hasUnsaved = computed(() => Boolean(
   draft.value && feed.value && (
     JSON.stringify(draft.value) !== JSON.stringify(editableSettings(feed.value.settings)) ||
@@ -243,7 +249,7 @@ async function loadDownloadCategories() {
 }
 
 async function save() {
-  if (busy.value || !draft.value || !hasUnsaved.value) return
+  if (busy.value || !feed.value || !draft.value || (!hasUnsaved.value && !needsCleanupConfirmation.value)) return
   configError.value = ''
   savedNotice.value = ''
   if (draft.value.min_gib > draft.value.max_gib) {
@@ -271,12 +277,28 @@ async function save() {
     return
   }
 
+  const cleanupRequested = draft.value.cleanup_enabled || draft.value.cancel_cleanup_enabled
+  const cleanupFilesConfirmed = feed.value.settings.cleanup_files_confirmed === true
+  const cleanupScopeExpanded =
+    (draft.value.cleanup_enabled && !feed.value.settings.cleanup_enabled) ||
+    (draft.value.cancel_cleanup_enabled && !feed.value.settings.cancel_cleanup_enabled) ||
+    draft.value.downloader_id !== feed.value.settings.downloader_id ||
+    draft.value.save_path.trim() !== feed.value.settings.save_path
+  const confirmDeletion = cleanupRequested && (!cleanupFilesConfirmed || cleanupScopeExpanded)
+  if (confirmDeletion) {
+    const accepted = window.confirm(
+      '自动清理会移除 qB 任务并永久删除确认独占的种子文件，包括尚未下载完成的任务。共用文件或无法确认归属的任务会整项跳过。确认同意此删除范围并启用自动清理吗？',
+    )
+    if (!accepted) return
+  }
+
   busy.value = 'save'
   const payload = {
     ...draft.value,
     tags: draft.value.tags.trim(),
     category: draft.value.category.trim(),
     save_path: draft.value.save_path.trim(),
+    ...(confirmDeletion ? { cleanup_files_confirmed: true } : {}),
     ...(rssURL.value.trim() ? { rss_url: rssURL.value.trim() } : {}),
     ...(hnrToken.value.trim() ? { hnr_token: hnrToken.value.trim() } : {}),
   }
@@ -627,20 +649,23 @@ onUnmounted(() => {
               </label>
             </div>
             <p class="help-text">
-              开启后仅在北洋园 HR 两次确认达标、间隔至少 15 分钟，且上传速度连续低于阈值 {{ draft.low_speed_minutes }} 分钟后移除 qB 任务并保留文件。上传速度回到阈值时，低速计时重新开始。
+              开启后，北洋园两次确认 H&amp;R 达标且间隔至少 15 分钟，并满足连续低速 {{ draft.low_speed_minutes }} 分钟后，移除 qB 任务并删除确认独占的种子文件。上传速度恢复后低速计时重新开始。共用文件或无法确认归属时整项跳过。
             </p>
             <label class="setting-toggle">
               <input v-model="draft.cancel_cleanup_enabled" type="checkbox" />
               <span>自动清理考核已取消的任务</span>
             </label>
             <p class="help-text">
-              种子被删（40）、未成功下载（41）或管理员取消（42）时，间隔至少 15 分钟复查。同一条考核记录的状态码不变就移除 qB 任务，保留文件。下载进度和上传速度不限。
+              种子被删（40）、未成功下载（41）或管理员取消（42）时，间隔至少 15 分钟复查。同一条考核记录的状态码不变，就移除 qB 任务并删除确认独占的种子文件，无需满足低速条件或完成下载。共用文件或无法确认归属时整项跳过。
+            </p>
+            <p v-if="needsCleanupConfirmation" class="panel-message panel-error" role="alert">
+              {{ feed.enabled ? '自动清理已暂停。请先停止循环，再保存并确认删除文件。' : '请保存并确认删除文件后再启动循环。' }}
             </p>
           </div>
         </fieldset>
         <p v-if="!downloaders.length" class="help-text">暂无可用 qB 下载器，请先在下载器管理中添加。</p>
         <div class="action-row">
-          <button class="action-button" type="submit" :aria-disabled="!!busy || !hasUnsaved">{{ busy === 'save' ? '正在保存…' : '保存' }}</button>
+          <button class="action-button" type="submit" :aria-disabled="!!busy || (!hasUnsaved && !needsCleanupConfirmation)">{{ busy === 'save' ? '正在保存…' : needsCleanupConfirmation ? '保存并确认删除范围' : '保存' }}</button>
           <span v-if="savedNotice && !hasUnsaved" class="success-text" role="status">{{ savedNotice }}</span>
         </div>
         <p v-if="configError" class="panel-message panel-error" role="alert">{{ configError }}</p>

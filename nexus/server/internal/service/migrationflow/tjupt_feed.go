@@ -21,35 +21,38 @@ import (
 
 // TjuptFeedSettings 是北洋园插件自己的订阅和 qB 投种设置。
 type TjuptFeedSettings struct {
-	DownloaderID         string  `json:"downloader_id"`
-	IntervalMinutes      int     `json:"interval_minutes"`
-	MinGiB               float64 `json:"min_gib"`
-	MaxGiB               float64 `json:"max_gib"`
-	TotalLimitGiB        float64 `json:"total_limit_gib"`
-	ActiveLimit          int     `json:"active_limit"`
-	Tags                 string  `json:"tags"`
-	Category             string  `json:"category"`
-	SavePath             string  `json:"save_path"`
-	AddToTopOfQueue      bool    `json:"add_to_top_of_queue"`
-	CleanupEnabled       bool    `json:"cleanup_enabled"`
-	CancelCleanupEnabled bool    `json:"cancel_cleanup_enabled"`
-	UploadThresholdKiB   int     `json:"upload_threshold_kib"`
-	LowSpeedMinutes      int     `json:"low_speed_minutes"`
+	DownloaderID          string  `json:"downloader_id"`
+	IntervalMinutes       int     `json:"interval_minutes"`
+	MinGiB                float64 `json:"min_gib"`
+	MaxGiB                float64 `json:"max_gib"`
+	TotalLimitGiB         float64 `json:"total_limit_gib"`
+	ActiveLimit           int     `json:"active_limit"`
+	Tags                  string  `json:"tags"`
+	Category              string  `json:"category"`
+	SavePath              string  `json:"save_path"`
+	AddToTopOfQueue       bool    `json:"add_to_top_of_queue"`
+	CleanupEnabled        bool    `json:"cleanup_enabled"`
+	CancelCleanupEnabled  bool    `json:"cancel_cleanup_enabled"`
+	CleanupFilesConfirmed bool    `json:"cleanup_files_confirmed"`
+	CleanupFileScope      string  `json:"cleanup_file_scope,omitempty"`
+	UploadThresholdKiB    int     `json:"upload_threshold_kib"`
+	LowSpeedMinutes       int     `json:"low_speed_minutes"`
 }
 
 // TjuptFeedInput 保存同步规则，留空凭据默认保留原值。
 type TjuptFeedInput struct {
 	TjuptFeedSettings
-	RSSURL               string `json:"rss_url"`
-	HNRToken             string `json:"hnr_token"`
-	ClearRSS             bool   `json:"clear_rss"`
-	ClearHNRToken        bool   `json:"clear_hnr_token"`
-	ActiveLimit          *int   `json:"active_limit"`
-	AddToTopOfQueue      *bool  `json:"add_to_top_of_queue"`
-	CleanupEnabled       *bool  `json:"cleanup_enabled"`
-	CancelCleanupEnabled *bool  `json:"cancel_cleanup_enabled"`
-	UploadThresholdKiB   *int   `json:"upload_threshold_kib"`
-	LowSpeedMinutes      *int   `json:"low_speed_minutes"`
+	RSSURL                string `json:"rss_url"`
+	HNRToken              string `json:"hnr_token"`
+	ClearRSS              bool   `json:"clear_rss"`
+	ClearHNRToken         bool   `json:"clear_hnr_token"`
+	ActiveLimit           *int   `json:"active_limit"`
+	AddToTopOfQueue       *bool  `json:"add_to_top_of_queue"`
+	CleanupEnabled        *bool  `json:"cleanup_enabled"`
+	CancelCleanupEnabled  *bool  `json:"cancel_cleanup_enabled"`
+	CleanupFilesConfirmed *bool  `json:"cleanup_files_confirmed"`
+	UploadThresholdKiB    *int   `json:"upload_threshold_kib"`
+	LowSpeedMinutes       *int   `json:"low_speed_minutes"`
 }
 
 // TjuptFeedView 返回页面状态，不输出订阅地址或令牌。
@@ -169,6 +172,8 @@ func (f *TjuptFeed) View(ctx context.Context) (TjuptFeedView, error) {
 	if err != nil {
 		return view, err
 	}
+	view.Settings.CleanupFilesConfirmed = f.filesConfirmed(view.Settings.TjuptFeedSettings)
+	view.Settings.CleanupFileScope = ""
 	view.Settings.Tags = strings.Join(tjuptFeedTags(view.Settings.Tags), ", ")
 	view.Settings.UseSiteUploadLimit = row.UseSiteUploadLimit
 	if limit, err := tjuptSiteUploadLimit(ctx, f.repo); err == nil {
@@ -235,6 +240,17 @@ func (f *TjuptFeed) Save(ctx context.Context, input TjuptFeedInput) error {
 	if input.CancelCleanupEnabled != nil {
 		s.CancelCleanupEnabled = *input.CancelCleanupEnabled
 	}
+	cleanupIsEnabled := s.CleanupEnabled || s.CancelCleanupEnabled
+	s.CleanupFileScope = ""
+	s.CleanupFilesConfirmed = f.filesConfirmed(current)
+	if !cleanupIsEnabled {
+		s.CleanupFilesConfirmed = false
+	} else if input.CleanupFilesConfirmed != nil && *input.CleanupFilesConfirmed {
+		s.CleanupFilesConfirmed = true
+	} else if s.CleanupEnabled && !current.CleanupEnabled || s.CancelCleanupEnabled && !current.CancelCleanupEnabled ||
+		current.CleanupFilesConfirmed && (strings.TrimSpace(s.DownloaderID) != current.DownloaderID || strings.TrimSpace(s.SavePath) != current.SavePath) {
+		return tjuptFeedConfigError("启用数据文件清理前请明确确认只删除插件任务独占的数据")
+	}
 	if input.UploadThresholdKiB != nil {
 		s.UploadThresholdKiB = *input.UploadThresholdKiB
 	}
@@ -273,6 +289,15 @@ func (f *TjuptFeed) Save(ctx context.Context, input TjuptFeedInput) error {
 	}
 	if (s.CleanupEnabled || s.CancelCleanupEnabled) && len(row.HNR) == 0 {
 		return tjuptFeedConfigError("启用自动清理前请保存北洋园 H&R API Token")
+	}
+	if s.CleanupFilesConfirmed {
+		s.CleanupFileScope = current.CleanupFileScope
+		if input.CleanupFilesConfirmed != nil && *input.CleanupFilesConfirmed {
+			s.CleanupFileScope = f.removalScope(s)
+		}
+		if s.CleanupFileScope == "" {
+			return tjuptFeedConfigError("请核对下载器后重新确认清理范围")
+		}
 	}
 	policy, err := json.Marshal(s)
 	if err != nil {

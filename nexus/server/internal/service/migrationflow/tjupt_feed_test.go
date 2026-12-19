@@ -128,7 +128,7 @@ func (d *tjuptFeedFakeQB) ResumeTjuptFeedTorrent(_ context.Context, hash string,
 	return &row, nil
 }
 
-func (d *tjuptFeedFakeQB) RemoveTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, threshold int64) error {
+func (d *tjuptFeedFakeQB) RemoveTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, threshold int64, _ downloaderclient.TjuptCleanupStorage) error {
 	if d.beforeRemove != nil {
 		d.beforeRemove()
 	}
@@ -140,7 +140,7 @@ func (d *tjuptFeedFakeQB) RemoveTjuptFeedTorrent(_ context.Context, hash string,
 	return d.finishTjuptRemoval(hash, marker)
 }
 
-func (d *tjuptFeedFakeQB) RemoveCancelledTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, code int) error {
+func (d *tjuptFeedFakeQB) RemoveCancelledTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, code int, _ downloaderclient.TjuptCleanupStorage) error {
 	if d.beforeRemove != nil {
 		d.beforeRemove()
 	}
