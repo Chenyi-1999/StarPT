@@ -966,6 +966,11 @@ func toFloatAny(value any) float64 {
 // TorrentNetworkURLs 返回经过结构与私有标记校验的全部Tracker地址；不发起网络请求。
 // 参数为完整种子；非法bencode、外部webseed或不安全文件路径会失败。
 func TorrentNetworkURLs(content []byte) ([]string, error) {
+	return torrentNetworkURLs(content, false)
+}
+
+// qB 导出的私有种子可能仅保留分组 Tracker。仅离线核对导出文件时允许这种布局。
+func torrentNetworkURLs(content []byte, qbExport bool) ([]string, error) {
 	if len(content) == 0 || len(content) > 16*1024*1024 {
 		return nil, errors.New("种子文件为空或超过16MiB")
 	}
@@ -1054,11 +1059,14 @@ func TorrentNetworkURLs(content []byte) ([]string, error) {
 	if !ok || len(pieces) == 0 || len(pieces)%20 != 0 || length <= 0 || size <= 0 || int64(len(pieces)/20) != 1+(size-1)/length {
 		return nil, errors.New("种子分片或完整体积无效")
 	}
-	announce, ok := root["announce"].([]byte)
-	if !ok || len(announce) == 0 {
-		return nil, errors.New("种子缺少Tracker")
+	var urls []string
+	if raw, exists := root["announce"]; exists || !qbExport {
+		announce, ok := raw.([]byte)
+		if !ok || len(announce) == 0 {
+			return nil, errors.New("种子缺少Tracker")
+		}
+		urls = append(urls, string(announce))
 	}
-	urls := []string{string(announce)}
 	if raw, exists := root["announce-list"]; exists {
 		tiers, ok := raw.([]any)
 		if !ok {
@@ -1066,7 +1074,7 @@ func TorrentNetworkURLs(content []byte) ([]string, error) {
 		}
 		for _, tier := range tiers {
 			rows, ok := tier.([]any)
-			if !ok {
+			if !ok || qbExport && len(rows) == 0 {
 				return nil, errors.New("Tracker分组无效")
 			}
 			for _, rawURL := range rows {
@@ -1077,6 +1085,9 @@ func TorrentNetworkURLs(content []byte) ([]string, error) {
 				urls = append(urls, string(b))
 			}
 		}
+	}
+	if len(urls) == 0 {
+		return nil, errors.New("种子缺少Tracker")
 	}
 	return urls, nil
 }

@@ -38,10 +38,13 @@ type TjuptFeedTask struct {
 	TagCleaned bool   `gorm:"not null;default:false"`
 	TagTriedAt int64  `gorm:"not null;default:0"`
 	TrialScope string `gorm:"size:64"`
-	SizeBytes  int64
-	AddedOn    int64
-	ReservedAt int64
-	Cleanup    TjuptFeedCleanupObservation `gorm:"embedded;embeddedPrefix:cleanup_"`
+	// 仅记录经核实的历史保存目录，绑定本次下载器与清理范围，不从当前 qB 路径自动推断。
+	VerifiedSavePath  string `gorm:"type:text"`
+	VerifiedPathScope string `gorm:"size:64"`
+	SizeBytes         int64
+	AddedOn           int64
+	ReservedAt        int64
+	Cleanup           TjuptFeedCleanupObservation `gorm:"embedded;embeddedPrefix:cleanup_"`
 }
 
 // TjuptFeedCleanupObservation 保存低速采样与相隔缓存期的站点确认。

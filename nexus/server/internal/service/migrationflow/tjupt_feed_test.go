@@ -56,6 +56,7 @@ type tjuptFeedFakeQB struct {
 	unknown         bool
 	removes         []string
 	removeErr       error
+	removalPath     string
 	beforeRemove    func()
 	lookupCalls     [][]string
 	lookupErr       error
@@ -140,7 +141,8 @@ func (d *tjuptFeedFakeQB) RemoveTjuptFeedTorrent(_ context.Context, hash string,
 	return d.finishTjuptRemoval(hash, marker)
 }
 
-func (d *tjuptFeedFakeQB) RemoveCancelledTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, code int, _ downloaderclient.TjuptCleanupStorage) error {
+func (d *tjuptFeedFakeQB) RemoveCancelledTjuptFeedTorrent(_ context.Context, hash string, addedOn int64, marker string, code int, storage downloaderclient.TjuptCleanupStorage) error {
+	d.removalPath = storage.SavePath
 	if d.beforeRemove != nil {
 		d.beforeRemove()
 	}

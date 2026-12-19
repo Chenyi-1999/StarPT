@@ -1832,3 +1832,10 @@
 - 协作 cancel_settings、cancel_ui、cancel_qb，独立复核 cancel_review。v1.2.39 将两条北洋园清理规则统一改为移除 qB 任务及独占数据，保存设置时必须明确确认删除范围，旧选择保留但未确认不运行。授权绑定下载器配置与目录。校验原种、所有任务、挂载、硬链接、外部软链接、实际文件和任务归属，未知或共享则整项跳过。移除前记录载荷路径，回执不明只对账，任务消失而文件仍在时保留待核对。
 - 变更涉及 nexus/server/internal 下的 repository/tjupt_feed_repository、service/migrationflow/tjupt_feed*、service/downloaderclient/tjupt_feed_remove*、相关测试、bootstrap/fork_update.go，TjuptRssPanel.vue 与 dist、Compose、Dockerfile.ptmove、API_CONTRACT、STARPT_GUIDE、PROJECT_STRUCTURE 和本日志。任务表增加清理载荷路径字段。
 - 152 隔离复测 33 个 Go 包和 vet 通过，编排、下载器、站点三轮乱序竞态通过。前端 16 项测试、类型检查、Vite 和构建产物核对通过。Playwright 隔离接口模拟确认和取消、两开关保存重载、键盘及 390px 宽度通过。OVH 当前 441 条 qB 记录均返回下载路径，北洋园目录 228 条均未自动管理。历史残留已只读筛查，尚未删除。此时 v1.2.39 待提交、镜像验证、双站发布、正式切换和按授权启用，结果另记。
+
+## STARPT-20261219-TJUPT-1240 — 2026-12-19T19:21:25+08:00 — Codex /root
+
+- v1.2.39 的 a766796 通过腾讯云 152 同提交隔离镜像、升级、49 个前端文件和镜像重新导入验证。两仓快进并打标，GitHub 10 件附件发布通过。按要求从 Gitee 私库移除 v1.2.33 至 v1.2.38 六份旧发行，六个标签均保留。新版本 23 份独立 ZIP 及 5 个校验和安装文件上传回读通过，整包二次复核中。OVH 由 GitHub 下载合成，初次将镜像索引 ID 当作本机配置 ID，核实归档中对应配置摘要后重新核验。断网升级、停机快照和正式切换通过，约 2.28 秒就绪，保留 17 组数据和 5 份备份，已清理被替换的 37 与未启用的 38 专属容器、标签和安装包。登录界面验证旧规则未触发自动删除，再按授权启用两项并恢复轮询，保留 100 KiB/s 和连续 20 分钟。
+- 按用户选择核对历史项。台账、添加与完成及移除日志、目录迁移、各文件创建时间、大小、挂载、链接、在用引用和文件句柄复核通过后暂停插件，在同盘隔离，分批重读任务与文件清单，再删除 750 项共 40,253 个文件，逻辑字节 1,585,134,131,559。逐项回读全部完成，保留 232 项在用内容和 4 项证据不符的残留，恢复轮询。历史数据无原种清单，范围按明确认可的交叉证据核定。
+- 实机只读预检发现 qB 原种导出只有 announce-list，39 的严格解析会跳过全部十个样本。40 仅在核对 qB 导出时允许有效分组，逐项校验域名并保留私有标记、路径、分片、哈希和实时 Tracker 检查。采集、提交和月度清理规则不变。新增两个默认未设置的历史目录凭证字段，只在同一授权范围内按任务核实历史目录，未自动回填。涉及 acquire/fetch 的 torrent_fetch、automation_monthly_files 与 tjupt_export_test，downloaderclient、migrationflow 的 tjupt_feed*、repository/tjupt_feed_repository、fork_update.go、Compose、Dockerfile、API_CONTRACT 和 STARPT_GUIDE。
+- 修正版在 152 通过 33 个 Go 包、vet 和四包三轮竞态。仅在 OVH 内存中执行只读文件核验，按各自所在目录验证 9 项通过，1 项存在零进度文件而跳过。六项旧目录当前未纳入。独立复核 cancel_review，发布工具协作 cancel_ui、cancel_qb。此时 40 待提交、镜像验收、双站发行和部署，生产仍为 39。

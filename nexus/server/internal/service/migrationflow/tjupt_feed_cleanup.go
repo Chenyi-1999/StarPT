@@ -229,6 +229,9 @@ func (c *tjuptFeedCycle) applyCleanupAssessment(ctx, requestCtx context.Context,
 		return err
 	}
 	storage := rules.storage
+	if task.VerifiedSavePath != "" && task.VerifiedPathScope != "" && task.VerifiedPathScope == c.cfg.CleanupFileScope {
+		storage.SavePath = task.VerifiedSavePath
+	}
 	storage.RecordIntent = func(root string) error {
 		task.Cleanup.PayloadRoot = root
 		task.Cleanup.Scope = c.cfg.CleanupFileScope

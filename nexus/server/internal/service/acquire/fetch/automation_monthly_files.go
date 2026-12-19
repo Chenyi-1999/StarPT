@@ -16,12 +16,31 @@ func AutomationTorrentFiles(data []byte) (map[string]int64, error) {
 	if _, err := TorrentNetworkURLs(data); err != nil {
 		return nil, err
 	}
+	return checkedTorrentFiles(data)
+}
+
+// QBExportTorrentFiles 离线校验 qB 导出的私有种子及每一个 Tracker，再读取原始文件布局。
+// 只用于下载器侧核对，不接受缺失或无效的地址，不改变下载及发布链路的校验规则。
+func QBExportTorrentFiles(data []byte, allowed func(string) bool) (map[string]int64, error) {
+	urls, err := torrentNetworkURLs(data, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, raw := range urls {
+		if raw == "" || allowed == nil || !allowed(raw) {
+			return nil, errors.New("导出种子的 Tracker 不符合要求")
+		}
+	}
+	return checkedTorrentFiles(data)
+}
+
+func checkedTorrentFiles(data []byte) (map[string]int64, error) {
 	p := &bdecodeParser{data: data}
 	value, err := p.parseValue()
 	if err != nil {
 		return nil, err
 	}
-	// TorrentNetworkURLs 已验证字典、文件列表、体积和每个原始路径组件的类型。
+	// torrentNetworkURLs 已验证字典、文件列表、体积和每个原始路径组件的类型。
 	info := value.(map[string]any)["info"].(map[string]any)
 	root := string(info["name"].([]byte))
 	if alternate, ok := info["name.utf-8"].([]byte); ok {

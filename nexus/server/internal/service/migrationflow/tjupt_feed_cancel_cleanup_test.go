@@ -156,3 +156,27 @@ func TestTjuptFeedOnlyAcceptsDataVolumes(t *testing.T) {
 		t.Fatalf("unsafe mount set %q", got)
 	}
 }
+
+func TestTjuptFeedCancelLegacySavePathIsBoundToTaskAndScope(t *testing.T) {
+	for _, tc := range []struct{ name, approved, scope, want string }{
+		{"verified", "saved", "saved", "/old"},
+		{"changed downloader", "saved", "changed", ""},
+		{"unverified", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cancellationFixture(t, 40)
+			f.fileScope = tc.scope
+			if err := f.db.Model(&f.task).Where("hash = ?", f.task.Hash).Updates(map[string]any{"verified_save_path": "/old", "verified_path_scope": tc.approved}).Error; err != nil {
+				t.Fatal(err)
+			}
+			f.sample(t, 15, 120)
+			if len(f.qb.removes) != 0 {
+				t.Fatal("legacy path bypassed second H&R observation")
+			}
+			f.sample(t, 1, 120)
+			if len(f.qb.removes) != 1 || f.qb.removalPath != tc.want {
+				t.Fatalf("removal path %q, want %q", f.qb.removalPath, tc.want)
+			}
+		})
+	}
+}

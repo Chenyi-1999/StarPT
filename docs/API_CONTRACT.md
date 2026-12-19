@@ -244,3 +244,5 @@ STARPT 启动后立即检查到期记录，之后每 5 分钟最多检查 50 个
 - 管理页 GET /api/automation/monthly-cleanup 只读返回 settings 和 rows。每组最近一条记录包含 id、title、month、state、message、updated_at。skipped 表示跳过，unknown 表示删除请求未确认且禁止自动重发，checking 表示已接收等待回读，archived 表示已归档。
 - PUT 同一路径完整提交 enabled、min_seed_days（1 至 3650 整数，默认 30）、protected_sites（站点 ID 数组）、updated_at（读取时的毫秒版本）。开启、降低天数或缩小保留范围还需 confirmed=true。缺字段、未知字段或未确认返回 400，版本冲突返回 409。启用起始月 start_month 由服务端按上海时间生成。开关默认关闭，读取及保存均不触发删除。此设置不向机器端开放。
 - 归档保留发布回执、月度配额、源站防重及原任务关联。插件列表隐藏归档任务，月度清理记录仍可查。无手动执行或批量重发接口。
+
+v1.2.40 的北洋园清理仅在离线核验 qB 导出内容时兼容只有 `announce-list` 的私有种子，各层地址必须全部通过站点校验。历史任务可在服务端按哈希、添加时间及已确认范围补记原保存目录。前端不能指定此例外，范围变更后旧凭证失效。

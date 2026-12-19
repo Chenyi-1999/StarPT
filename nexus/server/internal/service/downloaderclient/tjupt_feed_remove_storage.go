@@ -92,7 +92,7 @@ func (client *qbClient) prepareTjuptCleanup(ctx context.Context, hash string, ad
 	if err != nil || meta.InfoHash != hash {
 		return nil, fmt.Errorf("%w：原种哈希不符", ErrTjuptFeedStorage)
 	}
-	files, err := acquirefetch.AutomationTorrentFiles(payload)
+	files, err := acquirefetch.QBExportTorrentFiles(payload, tjuptFeedTrackerURL)
 	if err != nil || len(files) == 0 {
 		return nil, fmt.Errorf("%w：原种文件布局不可确认", ErrTjuptFeedStorage)
 	}

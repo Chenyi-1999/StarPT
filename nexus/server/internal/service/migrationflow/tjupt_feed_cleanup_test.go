@@ -10,12 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/pt-nexus/server/internal/repository"
 	"github.com/pt-nexus/server/internal/service/acquire/tjupt"
 	"github.com/pt-nexus/server/internal/service/downloaderclient"
 )
 
 type tjuptCleanupFixture struct {
+	db            *gorm.DB
 	feed          *TjuptFeed
 	qb            *tjuptFeedFakeQB
 	task          repository.TjuptFeedTask
@@ -27,6 +30,7 @@ type tjuptCleanupFixture struct {
 	siteErr       error
 	cancelEnabled bool
 	disableLow    bool
+	fileScope     string
 }
 
 type tjuptCleanupSite struct {
@@ -77,6 +81,7 @@ func newTjuptCleanupFixture(t *testing.T) *tjuptCleanupFixture {
 	qb.guard = func() error { return feed.repo.Verify(ctx, lease, false, time.Now().Unix(), nil) }
 	code := 20
 	return &tjuptCleanupFixture{
+		db:   db,
 		feed: feed, qb: qb, task: task, lease: lease, sampleAt: started, firstRunAt: started,
 		status: tjupt.Assessment{Code: &code, CanRetire: true, RecordID: 900, TorrentID: 42, AddedAt: time.Unix(task.AddedOn, 0)},
 	}
@@ -105,6 +110,7 @@ func (f *tjuptCleanupFixture) sample(t *testing.T, count, lowMinutes int) *tjupt
 				},
 			},
 		}
+		cycle.cfg.CleanupFileScope = f.fileScope
 		if task.State == repository.TjuptFeedStarted {
 			row, _ := f.qb.TjuptFeedTorrent(ctx, task.Hash)
 			if err := cycle.observeCleanup(ctx, task, row, f.sampleAt); err != nil {

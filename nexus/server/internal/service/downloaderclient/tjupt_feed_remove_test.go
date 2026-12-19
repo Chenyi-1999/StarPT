@@ -44,6 +44,8 @@ func TestTjuptFeedRemoveNativeOnlyDeletesExclusiveFiles(t *testing.T) {
 		storage  string
 	}{
 		{name: "one native removal and exact missing readback", wantPost: 1},
+		{name: "qB list-only export", storage: "list only", cancel: true, code: 41, wantPost: 1},
+		{name: "foreign export tier blocks delete", storage: "foreign list", cancel: true, code: 40, wantErr: ErrTjuptFeedStorage},
 		{name: "public label marker", marker: TjuptFeedDisplayTag, mutate: func(row *TaggedQBTorrent) { row.Tags = TjuptFeedDisplayTag }, wantPost: 1},
 		{name: "public label wrong timestamp", marker: TjuptFeedDisplayTag, mutate: func(row *TaggedQBTorrent) { row.Tags = TjuptFeedDisplayTag; row.AddedOn++ }, wantErr: ErrTjuptFeedScope},
 		{name: "same hash readded after deletion request", result: "readded", wantPost: 1, wantErr: ErrTjuptFeedUnconfirmed},
@@ -224,7 +226,17 @@ func TestTjuptFeedRemoveNativeOnlyDeletesExclusiveFiles(t *testing.T) {
 							_, _ = io.WriteString(w, "invalid")
 							return
 						}
-						_, _ = w.Write(original)
+						export := original
+						if tc.storage == "list only" || tc.storage == "foreign list" {
+							extra := ""
+							if tc.storage == "foreign list" {
+								extra = "l20:https://other.test/ae"
+							}
+							prefix := fmt.Sprintf("d13:announce-listll%d:%se%se4:info", len(tracker), tracker, extra)
+							_, info, _ := strings.Cut(string(original), "4:info")
+							export = []byte(prefix + info)
+						}
+						_, _ = w.Write(export)
 						return
 					}
 					name := "test.mkv"
