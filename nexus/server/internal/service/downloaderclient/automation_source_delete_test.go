@@ -20,6 +20,7 @@ func TestAutomationSourceDeletionRequiresExclusiveStorage(t *testing.T) {
 		name        string
 		file        string
 		progress    float64
+		suffix      bool
 		extra       bool
 		link        string
 		unmapped    bool
@@ -30,6 +31,20 @@ func TestAutomationSourceDeletionRequiresExclusiveStorage(t *testing.T) {
 		want        bool
 	}{
 		{name: "complete", file: "video.mkv", progress: 1, want: true},
+		{name: "completed original suffix", suffix: true, file: "video.mkv", progress: 1, want: true},
+		{name: "suffix with extra file", suffix: true, file: "video.mkv", progress: 1, extra: true},
+		{name: "suffix with wrong size", suffix: true, file: "video.mkv", progress: 1, change: "size"},
+		{name: "suffix shared via alias", suffix: true, file: "video.mkv", progress: 1, alias: true},
+		{name: "suffix with hard link", suffix: true, file: "video.mkv", progress: 1, link: "hard"},
+		{name: "suffix with symlink", suffix: true, file: "video.mkv", progress: 1, link: "symbolic"},
+		{name: "suffix missing from disk", suffix: true, progress: 1},
+		{name: "suffix temporary file only", suffix: true, file: "video.mkv.!qB", progress: 1},
+		{name: "suffix with partial file", suffix: true, file: "video.mkv", progress: 0.9},
+		{name: "suffix with remaining bytes", suffix: true, file: "video.mkv", progress: 1, change: "remaining"},
+		{name: "suffix no longer complete", suffix: true, file: "video.mkv", progress: 1, change: "progress"},
+		{name: "suffix missing progress", suffix: true, file: "video.mkv", progress: 1, change: "unknown"},
+		{name: "suffix with renamed qB file", suffix: true, file: "video.mkv", progress: 1, qbName: "movie/renamed.mkv"},
+		{name: "suffix unchanged in qB", suffix: true, file: "video.mkv", progress: 1, qbName: "movie/video.mkv.!qB"},
 		{name: "partially downloaded", file: "video.mkv.!qB", progress: 0.5, want: true},
 		{name: "no payload yet", want: true},
 		{name: "local file not downloaded by qB", file: "video.mkv"},
@@ -69,7 +84,11 @@ func TestAutomationSourceDeletionRequiresExclusiveStorage(t *testing.T) {
 						t.Skipf("无法创建测试链接：%v", err)
 					}
 				default:
-					if err := os.WriteFile(p, []byte("data"), 0600); err != nil {
+					data := []byte("data")
+					if tc.change == "size" {
+						data = data[:3]
+					}
+					if err := os.WriteFile(p, data, 0600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -133,6 +152,15 @@ func TestAutomationSourceDeletionRequiresExclusiveStorage(t *testing.T) {
 					fresh := reads.Add(1) > 1
 					source := duplicateTestRow(duplicateTestHash, save, root, "downloading", duplicateTestTag)
 					source.AddedOn = 123
+					if tc.change == "remaining" {
+						*source.AmountLeft = 1
+					}
+					if tc.change == "unknown" {
+						source.Progress = nil
+					}
+					if fresh && tc.change == "progress" {
+						*source.Progress = 0.9
+					}
 					if fresh && tc.change == "source" {
 						source.AddedOn++
 					}
@@ -169,8 +197,12 @@ func TestAutomationSourceDeletionRequiresExclusiveStorage(t *testing.T) {
 				}
 			})
 			d := duplicateTestDownloader(qb.URL)
+			name := "movie/video.mkv"
+			if tc.suffix {
+				name += tjuptPartialSuffix
+			}
 			err := d.DeleteAutomationSourceWithFiles(context.Background(), duplicateTestHash, duplicateTestTask, save, storage,
-				map[string]int64{"movie/video.mkv": 4}, func(content string) error {
+				map[string]int64{name: 4}, func(content string) error {
 					if content != root {
 						return errors.New("载荷根错误")
 					}
@@ -214,5 +246,36 @@ func TestAutomationSourceDeletionRequiresReadbackArray(t *testing.T) {
 				t.Fatalf("删除读回=%v 错误=%v 预期=%v", done, err, tc.want)
 			}
 		})
+	}
+}
+
+// TestAutomationSourceDeletionLayout 确保兼容只作用于一次文件后缀，拒绝歧义和越界路径。
+func TestAutomationSourceDeletionLayout(t *testing.T) {
+	const origin = "/nas/data"
+	original := map[string]int64{"book/01.m4a.!qB": 2, "book/02.m4a": 3}
+	layout, normalized, err := automationSourceDeleteLayout(original)
+	if err != nil || !normalized || len(layout) != 2 || layout["book/01.m4a"] != 2 ||
+		layout["book/02.m4a"] != 3 || original["book/01.m4a.!qB"] != 2 {
+		t.Fatalf("原种或核对清单有误：%v %v %v", original, layout, err)
+	}
+	for _, names := range [][]string{
+		{"book/a.!qB", "book/a"}, {"book/a.!qB", "book/A"},
+		{"book/é.!qB", "book/e\u0301"}, {"book/a.!qB", "book/A/b"},
+		{"book/.!qB"}, {"book/..!qB"}, {"book/...!qB"}, {"book/ .!qB"},
+		{"book/a .!qB"}, {"book/a..!qB"}, {"book/ a.!qB"},
+		{"book/a.!qB.!qB"}, {"book/a.!qb"}, {"book.!qB/file"},
+		{"book/../a.!qB"}, {"/book/a.!qB"},
+	} {
+		files := make(map[string]int64)
+		for _, name := range names {
+			files[name] = 1
+		}
+		candidate, _, err := automationSourceDeleteLayout(files)
+		if err == nil {
+			_, err = automationSourceDeleteRoot(origin, origin+"/book", candidate)
+		}
+		if err == nil {
+			t.Errorf("不应接受布局 %q", names)
+		}
 	}
 }

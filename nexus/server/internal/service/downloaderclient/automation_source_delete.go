@@ -49,17 +49,21 @@ func (d Downloader) DeleteAutomationSourceWithFiles(ctx context.Context, hash, t
 	if err := verifyAutomationSourceDeleteOwner(source, tag, origin, d.automationSourceAddedOn); err != nil {
 		return err
 	}
-	content, err := automationSourceDeleteRoot(origin, automationDuplicatePath(source.ContentPath), original)
+	layout, normalized, err := automationSourceDeleteLayout(original)
+	if err != nil {
+		return err
+	}
+	errIncomplete := errors.New("原种含 .!qB 后缀，需确认 qB 已完整下载且没有临时文件")
+	if normalized && !source.readyForCleanup() {
+		return errIncomplete
+	}
+	content, err := automationSourceDeleteRoot(origin, automationDuplicatePath(source.ContentPath), layout)
 	if err != nil {
 		return err
 	}
 	otherFiles := make(map[string][]string)
 	if err := verifyAutomationSourceUnshared(client, rows, hash, content, storage, otherFiles); err != nil {
 		return err
-	}
-	files, err := client.tjuptStorageFiles(ctx, hash)
-	if err != nil {
-		return errors.New("无法读取完整的 qB 源种文件清单")
 	}
 	return postAutomationDeletion(client, hash, func() error {
 		if d.effectGuard != nil {
@@ -73,7 +77,11 @@ func (d Downloader) DeleteAutomationSourceWithFiles(ctx context.Context, hash, t
 				return errors.New("核对期间其他种子的文件清单已变化，请重新核对")
 			}
 		}
-		if err := verifyAutomationSourceStorage(ctx, storage, origin, content, original, files); err != nil {
+		files, err := client.tjuptStorageFiles(ctx, hash)
+		if err != nil {
+			return errors.New("无法读取完整的 qB 源种文件清单")
+		}
+		if err := verifyAutomationSourceStorage(ctx, storage, origin, content, layout, files, normalized); err != nil {
 			return err
 		}
 		current, err := automationSourceDeletionRows(client, "")
@@ -85,6 +93,9 @@ func (d Downloader) DeleteAutomationSourceWithFiles(ctx context.Context, hash, t
 		}
 		if err := verifyAutomationSourceDeleteOwner(current[hash], tag, origin, d.automationSourceAddedOn); err != nil {
 			return err
+		}
+		if normalized && !current[hash].readyForCleanup() {
+			return errIncomplete
 		}
 		return authorize(content)
 	})
@@ -186,7 +197,42 @@ func automationSourceDeletionRows(client *qbClient, hash string) (map[string]aut
 	return index, nil
 }
 
-// automationSourceDeleteRoot 按原始清单核对载荷根，不能只凭种子名称推断磁盘位置。
+// automationSourceDeleteLayout 仅对原种的文件名去掉一次精确的临时后缀。
+// 不改写原种、目录或 qB 返回的路径。兼容时要求完整下载，且结果必须一一对应。
+func automationSourceDeleteLayout(original map[string]int64) (map[string]int64, bool, error) {
+	normalize := false
+	for name := range original {
+		if strings.HasSuffix(name, tjuptPartialSuffix) {
+			normalize = true
+			break
+		}
+	}
+	if !normalize {
+		return original, false, nil
+	}
+	layout := make(map[string]int64, len(original))
+	keys := make(map[string]bool, len(original))
+	for name, size := range original {
+		plain := strings.TrimSuffix(name, tjuptPartialSuffix)
+		leaf := path.Base(plain)
+		key := tjuptStorageKey(plain)
+		if !monthlyCleanupRelativePath(plain) || strings.TrimSpace(leaf) != leaf || strings.HasSuffix(leaf, ".") || keys[key] {
+			return nil, false, errors.New("原种去除 .!qB 后文件名无效或重名")
+		}
+		keys[key] = true
+		layout[plain] = size
+	}
+	for key := range keys {
+		for parent := path.Dir(key); parent != "."; parent = path.Dir(parent) {
+			if keys[parent] {
+				return nil, false, errors.New("原种去除 .!qB 后文件名与目录冲突")
+			}
+		}
+	}
+	return layout, true, nil
+}
+
+// automationSourceDeleteRoot 按文件清单确认载荷根，不能只凭种子名称推断磁盘位置。
 func automationSourceDeleteRoot(origin, content string, original map[string]int64) (string, error) {
 	errLayout := errors.New("qB 内容路径与原种文件布局不符")
 	root := ""
@@ -208,8 +254,8 @@ func automationSourceDeleteRoot(origin, content string, original map[string]int6
 	return root, nil
 }
 
-// verifyAutomationSourceStorage 检查可见挂载中的已下载文件。允许尚未落盘的零进度文件和合法的临时后缀。
-func verifyAutomationSourceStorage(ctx context.Context, storage TjuptCleanupStorage, origin, content string, original map[string]int64, files []tjuptStorageFile) error {
+// verifyAutomationSourceStorage 检查可见挂载中的已下载文件。仅普通清单允许零进度文件尚未落盘或存在合法临时文件。
+func verifyAutomationSourceStorage(ctx context.Context, storage TjuptCleanupStorage, origin, content string, original map[string]int64, files []tjuptStorageFile, requireComplete bool) error {
 	errMount := errors.New("qB 数据目录的实际挂载无法确认")
 	localOrigin := tjuptStorageLocal(storage, origin)
 	localRoot := tjuptStorageLocal(storage, content)
@@ -223,7 +269,7 @@ func verifyAutomationSourceStorage(ctx context.Context, storage TjuptCleanupStor
 	if err != nil || tjuptStorageMountUnder(localRoot, mounts, true) || tjuptStorageMountUnder(localRoot+tjuptPartialSuffix, mounts, true) {
 		return errMount
 	}
-	proof := tjuptStorageProof{files: original, origin: origin, root: content, localRoot: localRoot}
+	proof := tjuptStorageProof{files: original, origin: origin, root: content, localRoot: localRoot, complete: requireComplete}
 	present, err := proof.inspectLocal(ctx, storage, files)
 	if err != nil {
 		return errors.New("qB 文件清单与磁盘不符，或存在共用、链接或未登记的文件")
