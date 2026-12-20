@@ -32,7 +32,9 @@ func (r *AutomationRepository) AutomationDeletionOwner(id string) (AutomationTas
 	return r.Task(row.SourceTaskID)
 }
 
-// BeginAutomationDeletion 在唯一 qB 删除请求发出前冻结同源组。没有投种证据的任务直接完成删除。
+const automationDeletedContentMessage = "种子及数据已删除，后续不再自动下载"
+
+// BeginAutomationDeletion 在唯一 qB 删除请求发出前冻结同源组及内容位置。未尝试添加源种的任务直接完成删除。
 func (r *AutomationRepository) BeginAutomationDeletion(id string, expected AutomationTask, downloaderKey, contentPath string, now time.Time) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		// 同一行也为预留、重试、自动发布及其停用串行化。手动删除可以在插件暂停时执行。
@@ -46,7 +48,7 @@ func (r *AutomationRepository) BeginAutomationDeletion(id string, expected Autom
 		owner := group[0]
 		if !sameAutomationDeletionOwner(owner, expected) || owner.Source == "" || owner.SourceID == "" ||
 			(owner.DownloadAttempted && (downloaderKey == "" || contentPath == "" || owner.DownloaderID == "" || owner.SavePath == "" || owner.TorrentPath == "")) ||
-			(!owner.DownloadAttempted && (downloaderKey != "" || owner.SourceComplete || owner.TorrentPath != "" || owner.SourceQBAddedOn != 0 ||
+			(!owner.DownloadAttempted && (downloaderKey != "" || contentPath != "" || owner.SourceComplete || owner.TorrentPath != "" || owner.SourceQBAddedOn != 0 ||
 				owner.DownloadProgress != nil || !slices.Contains([]string{"reserved", "failed", "cancelled", AutomationStateWaitingTarget, AutomationStateSkippedMedia}, owner.State))) {
 			return ErrAutomationDeleteUnsafe
 		}
@@ -87,6 +89,15 @@ func (r *AutomationRepository) BeginAutomationDeletion(id string, expected Autom
 			return ErrAutomationDeleteUnsafe
 		}
 		if owner.DownloadAttempted {
+			// 历史记录也可能引用这份原种文件。只允许同一组共享待删文件。
+			var torrentRefs int64
+			if err := tx.Model(&AutomationTask{}).Where("id NOT IN ? AND LOWER(torrent_path) = ?", ids, strings.ToLower(owner.TorrentPath)).
+				Count(&torrentRefs).Error; err != nil {
+				return err
+			}
+			if torrentRefs != 0 {
+				return ErrAutomationDeleteUnsafe
+			}
 			if err := protectAutomationDeleteCatalog(tx, owner, contentPath); err != nil {
 				return err
 			}
@@ -105,7 +116,7 @@ func (r *AutomationRepository) BeginAutomationDeletion(id string, expected Autom
 		}
 		result := tx.Model(&AutomationTask{}).Where("id IN ? AND lease_until <= ? AND publish_attempted = ?", ids, now.UnixMilli(), false).
 			Updates(map[string]any{"state": state, "message": message, "source_delete_downloader": downloaderKey, "source_delete_accepted": false,
-				"lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
+				"source_delete_content_path": contentPath, "lease_token": "", "lease_until": 0, "updated_at": now.UnixMilli()})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -194,9 +205,10 @@ func stopAutomationDeletionQueues(tx *gorm.DB, ids []int64, now time.Time) error
 	return nil
 }
 
-// CompleteAutomationDeletion 仅在同一 qB 的删除回读确认后完成全部源组，不改动发布回执或维护资料。
+// CompleteAutomationDeletion 在 qB 回执、载荷路径和原种文件删除均已核对后，完成全组并保留防重记录。
 func (r *AutomationRepository) CompleteAutomationDeletion(expected AutomationTask, downloaderKey string, now time.Time) error {
-	if downloaderKey == "" {
+	contentPath := expected.SourceDeleteContentPath
+	if downloaderKey == "" || contentPath == "" {
 		return ErrAutomationFence
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
@@ -205,24 +217,30 @@ func (r *AutomationRepository) CompleteAutomationDeletion(expected AutomationTas
 			return err
 		}
 		owner := group[0]
-		if !sameAutomationDeletionOwner(owner, expected) || owner.SourceDeleteDownloader != downloaderKey {
+		if owner.State == AutomationStateDeleted && owner.TorrentPath == "" {
+			// 一次成功完成已清空原种路径。并发回读可能仍携带清空之前的值。
+			expected.TorrentPath = ""
+		}
+		if !sameAutomationDeletionOwner(owner, expected) || owner.SourceDeleteDownloader != downloaderKey ||
+			owner.SourceDeleteContentPath != contentPath || !owner.SourceDeleteAccepted {
 			return ErrAutomationFence
 		}
-		if owner.State == AutomationStateDeleted {
-			return nil
-		}
-		if !owner.SourceDeleteAccepted {
+		if owner.State != AutomationStateDeleting && owner.State != AutomationStateDeleted {
 			return ErrAutomationFence
 		}
 		ids := make([]string, 0, len(group))
 		for _, row := range group {
-			if row.State != AutomationStateDeleting || row.SourceDeleteDownloader != downloaderKey {
+			if row.State != owner.State || row.SourceDeleteDownloader != downloaderKey ||
+				row.SourceDeleteContentPath != contentPath || row.TorrentPath != owner.TorrentPath {
 				return ErrAutomationFence
 			}
 			ids = append(ids, row.ID)
 		}
+		if owner.State == AutomationStateDeleted {
+			return nil
+		}
 		result := tx.Model(&AutomationTask{}).Where("id IN ? AND state = ?", ids, AutomationStateDeleting).
-			Updates(map[string]any{"state": AutomationStateDeleted, "message": "种子及数据已删除，后续不再自动下载", "updated_at": now.UnixMilli()})
+			Updates(map[string]any{"state": AutomationStateDeleted, "message": automationDeletedContentMessage, "torrent_path": "", "updated_at": now.UnixMilli()})
 		if result.Error != nil {
 			return result.Error
 		}
@@ -253,6 +271,6 @@ func automationDeletionGroup(tx *gorm.DB, ownerID string) ([]AutomationTask, err
 func sameAutomationDeletionOwner(row, expected AutomationTask) bool {
 	return row.ID == expected.ID && row.SourceTaskID == "" && row.Source == expected.Source && row.SourceID == expected.SourceID &&
 		row.RunID == expected.RunID && row.Month == expected.Month && row.Size == expected.Size && row.DownloaderID == expected.DownloaderID &&
-		row.InfoHash == expected.InfoHash && row.Snapshot == expected.Snapshot && row.SavePath == expected.SavePath &&
+		row.QBIdentity == expected.QBIdentity && row.InfoHash == expected.InfoHash && row.Snapshot == expected.Snapshot && row.SavePath == expected.SavePath &&
 		row.TorrentPath == expected.TorrentPath && row.SourceQBAddedOn == expected.SourceQBAddedOn && row.DownloadAttempted == expected.DownloadAttempted
 }

@@ -109,6 +109,7 @@ type AutomationTask struct {
 	MonthlyCleanup            string   `json:"monthly_cleanup,omitempty" gorm:"size:16"`
 	SourceDeleteDownloader    string   `json:"-" gorm:"size:64"`
 	SourceDeleteAccepted      bool     `json:"-"`
+	SourceDeleteContentPath   string   `json:"-" gorm:"type:text"`
 	SourceTagsCleaned         bool     `json:"-"`
 	SourceTagsRetryAt         int64    `json:"-"`
 	SourceTagStatus           string   `json:"-" gorm:"size:24"`

@@ -232,6 +232,12 @@ func verifyAutomationSourceTrackers(task repository.AutomationTask, source sitep
 			}
 		}
 	}
+	return matchAutomationSourceTrackers(task, d, urls, allowAdditional)
+}
+
+// matchAutomationSourceTrackers 将实时 Tracker 与已验证的原种地址逐个比对，避免删除其他站的做种任务。
+func matchAutomationSourceTrackers(task repository.AutomationTask, d automationDownloader, urls []string, allowAdditional bool) error {
+	refused := errors.New("qB Tracker 与冻结源种不一致或无法核对")
 	trackers, err := d.Trackers(task.InfoHash)
 	if err != nil {
 		return refused

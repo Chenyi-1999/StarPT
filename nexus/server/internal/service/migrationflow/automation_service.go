@@ -24,18 +24,19 @@ import (
 // AutomationService 编排可选自动下载和原生转种；设置、任务和发布证据均持久化。
 // 不变量：预览不改变执行状态；配额原子预留；上传仅一次；关闭执行不改变用户已有种子。
 type AutomationService struct {
-	repo           *repository.AutomationRepository
-	cfg            *config.Manager
-	migrate        *MigrateService
-	profiles       *SiteProfileService
-	scanner        *acquireautomation.Scanner
-	now            func() time.Time
-	downloaderHook func(string) (automationDownloader, error)
-	mu             sync.Mutex
-	scanMu         sync.Mutex
-	start          sync.Once
-	previewMu      sync.Mutex
-	previewJob     *automationPreviewJob
+	repo              *repository.AutomationRepository
+	cfg               *config.Manager
+	migrate           *MigrateService
+	profiles          *SiteProfileService
+	scanner           *acquireautomation.Scanner
+	now               func() time.Time
+	downloaderHook    func(string) (automationDownloader, error)
+	deleteStorageHook func(string, string) downloaderclient.TjuptCleanupStorage
+	mu                sync.Mutex
+	scanMu            sync.Mutex
+	start             sync.Once
+	previewMu         sync.Mutex
+	previewJob        *automationPreviewJob
 }
 type automationSnapshot struct {
 	Settings        policy.Settings                 `json:"settings"`

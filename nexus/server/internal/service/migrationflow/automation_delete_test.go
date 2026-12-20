@@ -27,8 +27,17 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                                                             string
 		shared, remapped, catalog, renamedSource, foreignTracker, foreignOwner, absent, unknown, delayed bool
+		gone, retained, partial, unmapped, legacy, swapped, linked, interrupted                          bool
 	}{
 		{name: "data deletion"},
+		{name: "linked private copy", linked: true},
+		{name: "private copy replaced during request", swapped: true},
+		{name: "interrupted after private copy removal", interrupted: true},
+		{name: "files remain on disk", retained: true},
+		{name: "temporary file remains", partial: true},
+		{name: "external removal cannot prove deletion", absent: true, gone: true},
+		{name: "legacy source without proof", absent: true, gone: true, legacy: true},
+		{name: "unmounted data", unmapped: true},
 		{name: "shared content", shared: true},
 		{name: "remapped file of another torrent", remapped: true},
 		{name: "another downloader shares the storage catalog", catalog: true},
@@ -54,9 +63,18 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			torrentPath := filepath.Join(t.TempDir(), id+".torrent")
+			cache := filepath.Join(os.Getenv("PTNEXUS_DATA_DIR"), "automation", "torrents")
+			if err := os.MkdirAll(cache, 0700); err != nil {
+				t.Fatal(err)
+			}
+			torrentPath := filepath.Join(cache, id+".torrent")
 			if err := os.WriteFile(torrentPath, fixture, 0600); err != nil {
 				t.Fatal(err)
+			}
+			if tc.linked {
+				if err := os.Link(torrentPath, filepath.Join(cache, "other.torrent")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			source := siteprofile.Profile{ID: "zmpt", BaseURL: "https://source.example.com", AnnounceHosts: []string{"source.example.com"}}
 			snapshot, err := json.Marshal(automationSnapshot{Source: source})
@@ -66,8 +84,20 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 			owner := repository.AutomationTask{ID: id, State: repository.AutomationStateSkippedMedia, Month: "2026-12",
 				Source: source.ID, SourceID: "9853", Target: "novahd", DownloaderID: "qb", SavePath: savePath, TorrentPath: torrentPath,
 				Snapshot: string(snapshot), InfoHash: meta.InfoHash, Size: meta.Size, DownloadAttempted: true, SourceQBAddedOn: 123}
-			if err := db.Create(&owner).Error; err != nil {
-				t.Fatal(err)
+			root := t.TempDir()
+			movie := filepath.Join(root, "Movie")
+			if !tc.gone {
+				if err := os.WriteFile(movie, []byte{1}, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.deleteStorageHook = func(id, save string) downloaderclient.TjuptCleanupStorage {
+				return downloaderclient.TjuptCleanupStorage{SavePath: save, LocalPath: func(remote string) string {
+					if tc.unmapped || (remote != save && !strings.HasPrefix(remote, save+"/")) {
+						return ""
+					}
+					return filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(remote, save)))
+				}, SingleLink: func(string, os.FileInfo) bool { return true }}
 			}
 			if err := s.repo.SetPluginEnabled(false); err != nil {
 				t.Fatal(err)
@@ -80,6 +110,9 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 				case "/api/v2/auth/login":
 					fmt.Fprint(w, "Ok.")
 				case "/api/v2/torrents/trackers":
+					if tc.absent {
+						t.Error("looked up trackers on missing source")
+					}
 					trackerRows := []map[string]any{{"url": tracker, "status": 2}}
 					if tc.foreignTracker {
 						trackerRows = append(trackerRows, map[string]any{"url": "https://different.example.com/announce", "status": 2})
@@ -103,14 +136,14 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 					}
 					_ = json.NewEncoder(w).Encode(rows)
 				case "/api/v2/torrents/files":
-					name := "Movie/video.mkv"
+					name := "Movie"
 					if req.URL.Query().Get("hash") == hashOfOther {
 						name = "Movie/mapped.mkv"
 					}
 					if tc.renamedSource {
 						name = "Shared/video.mkv"
 					}
-					_ = json.NewEncoder(w).Encode([]map[string]string{{"name": name}})
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"name": name, "size": 1, "progress": 1}})
 				case "/api/v2/torrents/delete":
 					writes.Add(1)
 					if err := req.ParseForm(); err != nil || req.Method != http.MethodPost || req.PostForm.Get("hashes") != owner.InfoHash ||
@@ -124,6 +157,26 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 					if tc.unknown {
 						w.WriteHeader(http.StatusBadGateway)
 						return
+					}
+					if tc.swapped {
+						if err := os.WriteFile(torrentPath, []byte("unrelated"), 0600); err != nil {
+							t.Error(err)
+						}
+					}
+					if tc.interrupted {
+						if err := os.Remove(torrentPath); err != nil {
+							t.Error(err)
+						}
+					}
+					if !tc.retained {
+						if err := os.Remove(movie); err != nil {
+							t.Error(err)
+						}
+					}
+					if tc.partial {
+						if err := os.WriteFile(movie+".!qB", []byte{1}, 0600); err != nil {
+							t.Error(err)
+						}
 					}
 					if !tc.delayed {
 						absent.Store(true)
@@ -140,14 +193,52 @@ func TestAutomationDeleteTaskReadback(t *testing.T) {
 				}
 				return downloaderclient.Downloader{ID: id, Type: "qbittorrent", Host: qb.URL}, nil
 			}
+			if !tc.legacy {
+				owner.QBIdentity = (downloaderclient.Downloader{ID: "qb", Type: "qbittorrent", Host: qb.URL}).AutomationDeletionIdentity()
+			}
+			if err := db.Create(&owner).Error; err != nil {
+				t.Fatal(err)
+			}
 			ctx := context.Background()
 			result, status := s.DeleteTaskContext(ctx, id)
 			stored, err := s.repo.Task(id)
 			if err != nil {
 				t.Fatal(err)
 			}
+			if tc.absent && !strings.Contains(fmt.Sprint(result["message"]), "qB 已无源种") {
+				t.Fatalf("missing source misdiagnosed: %v", result)
+			}
+			if _, err := os.Lstat(torrentPath); (status == 200) != os.IsNotExist(err) {
+				t.Fatalf("unexpected original copy state %v (status %d)", err, status)
+			}
 			switch {
-			case tc.shared || tc.remapped || tc.catalog || tc.renamedSource || tc.foreignTracker || tc.foreignOwner || tc.absent:
+			case tc.retained || tc.partial:
+				if status != 409 || !stored.SourceDeleteAccepted || stored.State != repository.AutomationStateDeleting || stored.SourceDeleteContentPath != savePath+"/Movie" || writes.Load() != 1 {
+					t.Fatalf("retained data falsely confirmed: status=%d result=%v writes=%d state=%s", status, result, writes.Load(), stored.State)
+				}
+				if _, status = s.DeleteTaskContext(ctx, id); status != 409 || writes.Load() != 1 {
+					t.Fatal("retried delete or ignored retained data")
+				}
+				if tc.partial {
+					movie += ".!qB"
+				}
+				if err := os.Remove(movie); err != nil {
+					t.Fatal(err)
+				}
+				if result, status = s.DeleteTaskContext(ctx, id); status != 200 || writes.Load() != 1 {
+					t.Fatalf("did not confirm after files removed: %v", result)
+				}
+				if _, err := os.Lstat(torrentPath); !os.IsNotExist(err) {
+					t.Error("retained plugin copy after confirmation")
+				}
+			case tc.swapped:
+				if status != 409 || stored.State != repository.AutomationStateDeleting || writes.Load() != 1 {
+					t.Fatalf("unexpected result %v", result)
+				}
+				if got, err := os.ReadFile(torrentPath); err != nil || string(got) != "unrelated" {
+					t.Fatal("wrong plugin copy removed")
+				}
+			case tc.linked || tc.unmapped || tc.shared || tc.remapped || tc.catalog || tc.renamedSource || tc.foreignTracker || tc.foreignOwner || tc.absent:
 				if status != 409 || writes.Load() != 0 || stored.State != owner.State {
 					t.Fatalf("unsafe source changed: status=%d result=%v writes=%d state=%s", status, result, writes.Load(), stored.State)
 				}

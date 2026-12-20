@@ -20,6 +20,8 @@
 
 ---
 
+自动转种手动删除由 internal/service/migrationflow/automation_delete*.go 编排，校验下载目录身份并清理插件自有的原种副本。下载器层 downloaderclient/automation_source_delete.go 检查独占文件并提交一次 qB 删除请求。仓储层 repository/automation_delete_repository.go 冻结同组路径和队列，完成后保留防重记录。
+
 ## 2. 根目录结构
 
 | 路径 | 说明 |
